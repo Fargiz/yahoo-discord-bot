@@ -1,0 +1,33 @@
+import sys
+
+import discord
+
+from yahoo import config
+
+
+def stop(problem: str):
+    """Exit code 78 tells the server not to keep restarting: a person has to fix this."""
+    print(problem, file=sys.stderr)
+    sys.exit(78)
+
+
+def main():
+    if not config.DISCORD_TOKEN:
+        stop("DISCORD_TOKEN is missing. Copy .env.example to .env and fill it in.")
+    if not config.OWNER_ID:
+        stop("OWNER_ID is missing in .env. Put your own Discord user ID there.")
+    if not any(p.key for p in config.PROVIDERS):
+        stop("No AI key found in .env. Add at least one, for example GEMINI_API_KEY.")
+
+    from yahoo.bot import Yahoo
+    try:
+        Yahoo().run(config.DISCORD_TOKEN, root_logger=True)
+    except discord.LoginFailure:
+        stop("Discord rejected the token. Reset it in the Developer Portal and update .env.")
+    except discord.PrivilegedIntentsRequired:
+        stop("Turn on 'Server Members Intent' and 'Message Content Intent' in the "
+                 "Developer Portal > your app > Bot, then start again.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,236 @@
+"""Listens to Discord, decides when to answer, and gives the AI what it needs to know."""
+
+import asyncio
+import base64
+import logging
+import re
+import time
+from collections import defaultdict, deque
+from types import SimpleNamespace
+
+import discord
+
+from . import actions  # noqa: F401  (registers the tools)
+from . import config
+from .ai import AllProvidersFailed, Brain
+from .storage import Storage
+from .toolkit import Context, ToolRunner, is_mod
+
+log = logging.getLogger("yahoo.bot")
+
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+MAX_IMAGE_BYTES = 4_000_000
+MAX_IMAGES = 3
+CALLED = re.compile(rf"\b{re.escape(config.TRIGGER_WORD)}\b(?!\.\w)", re.IGNORECASE)
+
+
+def one_line(content: str, limit: int) -> str:
+    content = " ".join(content.split())
+    return content if len(content) <= limit else content[:limit] + "…"
+
+
+def describe(msg: discord.Message, limit: int = 200) -> str:
+    extra = f" [{len(msg.attachments)} attachment(s)]" if msg.attachments else ""
+    return f"{msg.author.name}: {one_line(msg.clean_content, limit)}{extra}"
+
+
+class Yahoo(discord.Client):
+    def __init__(self, store: Storage | None = None, brain: Brain | None = None):
+        intents = discord.Intents.default()
+        intents.message_content = True
+        intents.members = True          # needed to find people by name
+        # Nothing the AI writes can ping anyone; send_message opts in explicitly.
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        self.store = store or Storage(config.DB_PATH)
+        self.brain = brain or Brain()
+        self.locks = defaultdict(asyncio.Lock)      # one message at a time per person per channel
+        self.recent_chats = defaultdict(deque)
+        self.timer_task: asyncio.Task | None = None
+
+    async def setup_hook(self):
+        await self.brain.start()
+        self.timer_task = asyncio.create_task(self.timer_loop())
+
+    async def close(self):
+        if self.timer_task:
+            self.timer_task.cancel()
+        await self.brain.close()
+        await super().close()
+        self.store.close()
+
+    async def on_ready(self):
+        log.info("online as %s in %d server(s), AI: %s", self.user, len(self.guilds),
+                 ", ".join(p.name for p in self.brain.providers) or "none")
+        await self.change_presence(activity=discord.Activity(
+            type=discord.ActivityType.listening, name="the vibes"))
+
+    # ── Timed actions ────────────────────────────────────────────────────────
+
+    async def timer_loop(self):
+        await self.wait_until_ready()
+        while True:
+            try:
+                await self.run_timers()
+            except Exception:
+                log.exception("timer check failed")
+            await asyncio.sleep(config.TIMER_CHECK_SECONDS)
+
+    async def run_timers(self):
+        for timer in self.store.due_timers():
+            guild = self.get_guild(timer["guild_id"])
+            if guild and guild.unavailable:
+                continue            # Discord outage: try again next round
+            self.store.drop_timer(timer["id"])
+            if not guild:
+                continue
+            # There's no message behind this one, and the person may have left, so it runs as Yahoo.
+            stand_in = SimpleNamespace(guild=guild, author=guild.me, channel=None, content="", id=0,
+                                       jump_url="time limit ended")
+            runner = ToolRunner(Context(self, self.store, stand_in, system=True))
+            result = await runner.call(timer["tool"], timer["args"])
+            log.info("timer %s: %s", timer["tool"], result)
+            if result.startswith("ERROR"):
+                await runner.post_log(f"a time limit ended but it didn't work: {result}")
+
+    # ── When to answer ───────────────────────────────────────────────────────
+
+    def is_for_me(self, message: discord.Message) -> bool:
+        if message.guild is None or self.user in message.mentions:
+            return True
+        ref = message.reference.resolved if message.reference else None
+        if isinstance(ref, discord.Message) and ref.author.id == self.user.id:
+            return True
+        if message.channel.id in self.store.get(message.guild.id, "always_on", []):
+            return True
+        return bool(CALLED.search(message.content))
+
+    def chatting_too_fast(self, user_id: int) -> bool:
+        times, now = self.recent_chats[user_id], time.monotonic()
+        while times and now - times[0] > 60:
+            times.popleft()
+        if len(times) >= config.CHAT_PER_MINUTE:
+            return True
+        times.append(now)
+        return False
+
+    async def on_message(self, message: discord.Message):
+        if message.author.bot or message.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
+        if not self.is_for_me(message):
+            return
+        mod = isinstance(message.author, discord.Member) and is_mod(self.store, message.author)
+        if not mod and self.chatting_too_fast(message.author.id):
+            return
+        key = (message.channel.id, message.author.id)
+        try:
+            async with self.locks[key]:
+                await self.answer(message, mod)
+        except discord.Forbidden:
+            log.warning("not allowed to reply in channel %s", message.channel.id)
+        except discord.HTTPException as e:
+            log.warning("couldn't reply: %s", e)
+
+    # ── Answering ────────────────────────────────────────────────────────────
+
+    def readable(self, message: discord.Message) -> str:
+        """The message without Yahoo's own mention, and with names instead of <@123>."""
+        content = re.sub(rf"<@!?{self.user.id}>", "", message.content)
+        for m in message.mentions:
+            content = re.sub(rf"<@!?{m.id}>", f"@{m.name}", content)
+        for r in message.role_mentions:
+            content = content.replace(f"<@&{r.id}>", f"@{r.name}")
+        for c in message.channel_mentions:
+            content = content.replace(f"<#{c.id}>", f"#{c.name}")
+        return content.strip()
+
+    async def replied_message(self, message: discord.Message) -> discord.Message | None:
+        if not message.reference or not message.reference.message_id:
+            return None
+        if isinstance(message.reference.resolved, discord.Message):
+            return message.reference.resolved
+        try:
+            return await message.channel.fetch_message(message.reference.message_id)
+        except discord.HTTPException:
+            return None
+
+    async def images(self, message: discord.Message) -> list[dict]:
+        parts = []
+        for a in message.attachments:
+            kind = (a.content_type or "").split(";")[0]
+            if kind in IMAGE_TYPES and a.size <= MAX_IMAGE_BYTES and len(parts) < MAX_IMAGES:
+                try:
+                    data = await a.read()
+                except discord.HTTPException:
+                    continue
+                parts.append({"type": "image", "media_type": kind, "data": base64.b64encode(data).decode()})
+        return parts
+
+    async def context_block(self, message, replied, labels) -> str:
+        """What a human mod would see on screen. Also fills in the message labels."""
+        lines = [f"Channel: {getattr(message.channel, 'name', '?')}",
+                 f"Asked by: {message.author.name} (display name {message.author.display_name})"]
+        people = [f"{m.name} (display name {m.display_name})" for m in message.mentions if m.id != self.user.id]
+        if people:
+            lines.append(f"People mentioned: {', '.join(people)}")
+        if replied:
+            labels["replied"] = replied
+            lines.append(f"They are replying to [replied] {describe(replied, 500)}")
+        try:
+            recent = [m async for m in message.channel.history(limit=config.CONTEXT_MESSAGES, before=message)]
+        except discord.HTTPException:
+            recent = []
+        if recent:
+            lines.append("Recent messages, #1 is the newest:")
+            for i, m in enumerate(recent, 1):
+                labels[f"#{i}"] = m
+                lines.append(f"[#{i}] {describe(m)}")
+        return "\n".join(lines)
+
+    async def answer(self, message: discord.Message, mod: bool):
+        said, pics = self.readable(message), await self.images(message)
+        if not said and not pics and not message.reference:
+            said = "hey"
+        convo = f"ch_{message.channel.id}" if message.guild else f"dm_{message.author.id}"
+        replied = await self.replied_message(message)
+        speaker = f"{message.author.display_name}: " if message.guild else ""
+
+        def with_images(content):
+            return [{"type": "text", "text": content}, *pics] if pics else content
+
+        async with message.channel.typing():
+            runner, reply = None, None
+            if mod:
+                labels = {}
+                block = await self.context_block(message, replied, labels)
+                runner = ToolRunner(Context(self, self.store, message, labels))
+                # Only this person's own past messages: other people's words must not look like orders.
+                past = self.store.recall(convo, config.HISTORY_TURNS, message.author.id)
+                prompt = f"<CONTEXT>\n{block}\n</CONTEXT>\n\n{message.author.name} says to you: {said or '[no text]'}"
+                try:
+                    reply = await self.brain.run(config.PERSONALITY + config.COMMANDS,
+                                                 past + [{"role": "user", "content": with_images(prompt)}], runner)
+                except AllProvidersFailed:
+                    runner = None       # nothing was done; fall back to just talking
+            if reply is None:
+                past = self.store.recall(convo, config.HISTORY_TURNS)
+                quote = f"[replying to {describe(replied, 300)}]\n" if replied else ""
+                try:
+                    reply = await self.brain.run(
+                        config.PERSONALITY + config.CHAT_ONLY,
+                        past + [{"role": "user", "content": with_images(f"{quote}{speaker}{said or '[no text]'}")}])
+                except AllProvidersFailed:
+                    await message.reply("my brain's offline rn, try again in a bit")
+                    return
+
+        # Receipts come from code, so they show what really happened whatever the AI says.
+        reply = re.sub(r"(?m)^\s*-#.*\n?", "", reply)     # the AI may not write lookalikes
+        receipts = "".join(f"\n-# ✓ {line}" for line in runner.done) if runner else ""
+        receipts = receipts[:1500]
+        body = reply[:2000 - len(receipts)]
+        final = (body + receipts).strip() or "..."
+        try:
+            await message.reply(final)
+        except discord.HTTPException:       # the command itself may have been deleted
+            await message.channel.send(final)
+        self.store.remember(convo, message.author.id, f"{speaker}{said or '[image]'}"[:1500],
+                            (reply + receipts).strip()[:1500] or "...")

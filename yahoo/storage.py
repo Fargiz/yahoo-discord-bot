@@ -1,0 +1,122 @@
+"""SQLite storage: chat memory, server settings, warnings and the action log."""
+
+import json
+import sqlite3
+import time
+
+
+class Storage:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS history (
+                id INTEGER PRIMARY KEY, convo TEXT, user_id INTEGER, role TEXT, content TEXT);
+            CREATE INDEX IF NOT EXISTS history_convo ON history (convo, id);
+            CREATE TABLE IF NOT EXISTS settings (
+                guild_id INTEGER, key TEXT, value TEXT, PRIMARY KEY (guild_id, key));
+            CREATE TABLE IF NOT EXISTS warnings (
+                id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER, by_id INTEGER,
+                reason TEXT, at INTEGER);
+            CREATE TABLE IF NOT EXISTS actions (
+                id INTEGER PRIMARY KEY, guild_id INTEGER, by_id INTEGER, tool TEXT,
+                summary TEXT, at INTEGER);
+            CREATE TABLE IF NOT EXISTS timers (
+                id INTEGER PRIMARY KEY, guild_id INTEGER, key TEXT, tool TEXT, args TEXT, due INTEGER);
+        """)
+        # Columns added after the first release
+        have = {row["name"] for row in self.db.execute("PRAGMA table_info(actions)")}
+        for column in ("batch INTEGER", "undo TEXT", "undone INTEGER DEFAULT 0"):
+            if column.split()[0] not in have:
+                self.db.execute(f"ALTER TABLE actions ADD COLUMN {column}")
+
+    def close(self):
+        self.db.close()
+
+    # Chat memory. user_id is the person being talked to, on both sides of the exchange.
+    def remember(self, convo: str, user_id: int, said: str, reply: str, keep: int = 200):
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO history (convo, user_id, role, content) VALUES (?, ?, ?, ?)",
+                [(convo, user_id, "user", said), (convo, user_id, "assistant", reply)])
+            self.db.execute(
+                "DELETE FROM history WHERE convo = ? AND id NOT IN "
+                "(SELECT id FROM history WHERE convo = ? ORDER BY id DESC LIMIT ?)", (convo, convo, keep))
+
+    def recall(self, convo: str, limit: int, user_id: int | None = None) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT role, content FROM history WHERE convo = ? AND (? IS NULL OR user_id = ?) "
+            "ORDER BY id DESC LIMIT ?", (convo, user_id, user_id, limit)).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def forget(self, convo: str):
+        with self.db:
+            self.db.execute("DELETE FROM history WHERE convo = ?", (convo,))
+
+    # Per-server settings
+    def get(self, guild_id: int, key: str, default=None):
+        row = self.db.execute("SELECT value FROM settings WHERE guild_id = ? AND key = ?",
+                              (guild_id, key)).fetchone()
+        return json.loads(row["value"]) if row else default
+
+    def set(self, guild_id: int, key: str, value):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?, ?)",
+                            (guild_id, key, json.dumps(value)))
+
+    # Warnings
+    def warn(self, guild_id: int, user_id: int, by_id: int, reason: str) -> int:
+        with self.db:
+            self.db.execute("INSERT INTO warnings (guild_id, user_id, by_id, reason, at) VALUES (?, ?, ?, ?, ?)",
+                            (guild_id, user_id, by_id, reason, int(time.time())))
+        return len(self.warnings(guild_id, user_id))
+
+    def warnings(self, guild_id: int, user_id: int) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM warnings WHERE guild_id = ? AND user_id = ? ORDER BY id", (guild_id, user_id))]
+
+    def clear_warnings(self, guild_id: int, user_id: int) -> int:
+        with self.db:
+            return self.db.execute("DELETE FROM warnings WHERE guild_id = ? AND user_id = ?",
+                                   (guild_id, user_id)).rowcount
+
+    # Action log. `batch` is the command message, `undo` the tool call that reverses the action.
+    def log_action(self, guild_id: int, by_id: int, tool: str, summary: str, batch: int = 0,
+                   undo=None, undone: bool = False):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO actions (guild_id, by_id, tool, summary, at, batch, undo, undone) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (guild_id, by_id, tool, summary, int(time.time()), batch,
+                 json.dumps(undo) if undo else None, undone))
+
+    def recent_actions(self, guild_id: int, limit: int) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM actions WHERE guild_id = ? ORDER BY id DESC LIMIT ?", (guild_id, limit))]
+
+    def last_batch(self, guild_id: int, by_id: int) -> list[dict]:
+        """Everything the person's latest command did, newest first."""
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM actions WHERE guild_id = ? AND by_id = ? AND undone = 0 AND batch = ("
+            "SELECT batch FROM actions WHERE guild_id = ? AND by_id = ? AND undone = 0 ORDER BY id DESC LIMIT 1) "
+            "ORDER BY id DESC", (guild_id, by_id, guild_id, by_id))]
+
+    def mark_undone(self, action_id: int):
+        with self.db:
+            self.db.execute("UPDATE actions SET undone = 1 WHERE id = ?", (action_id,))
+
+    # Timers: a tool call to run later. One per key, so a newer decision replaces an older one.
+    def set_timer(self, guild_id: int, key: str, minutes: int | None, tool: str = "", args: dict | None = None):
+        with self.db:
+            self.db.execute("DELETE FROM timers WHERE guild_id = ? AND key = ?", (guild_id, key))
+            if minutes:
+                self.db.execute("INSERT INTO timers (guild_id, key, tool, args, due) VALUES (?, ?, ?, ?, ?)",
+                                (guild_id, key, tool, json.dumps(args), int(time.time()) + minutes * 60))
+
+    def due_timers(self) -> list[dict]:
+        return [{**dict(r), "args": json.loads(r["args"])} for r in self.db.execute(
+            "SELECT * FROM timers WHERE due <= ? ORDER BY due", (int(time.time()),))]
+
+    def drop_timer(self, timer_id: int):
+        with self.db:
+            self.db.execute("DELETE FROM timers WHERE id = ?", (timer_id,))
