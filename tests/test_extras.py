@@ -257,7 +257,8 @@ async def test_cant_read_a_channel_they_cant_see(world):
     channel = world.guild.get_channel(NEWS)
     channel._fill_overwrites({"permission_overwrites": [
         {"id": str(GUILD), "type": 0, "allow": "0", "deny": str(discord.Permissions(view_channel=True).value)}]})
-    assert "permission" in await do(world, "read_chat", by=MOD, channel="big-news")
+    for name in ("big-news", str(NEWS)):
+        assert "ERROR" in await do(world, "read_chat", by=MOD, channel=name)
 
 
 async def test_settings_show_them(world):

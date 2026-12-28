@@ -27,10 +27,11 @@ class Storage:
                 id INTEGER PRIMARY KEY, guild_id INTEGER, key TEXT, tool TEXT, args TEXT, due INTEGER);
         """)
         # Columns added after the first release
-        have = {row["name"] for row in self.db.execute("PRAGMA table_info(actions)")}
-        for column in ("batch INTEGER", "undo TEXT", "undone INTEGER DEFAULT 0"):
+        for table, column in (("actions", "batch INTEGER"), ("actions", "undo TEXT"),
+                              ("actions", "undone INTEGER DEFAULT 0"), ("timers", "tries INTEGER DEFAULT 0")):
+            have = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
             if column.split()[0] not in have:
-                self.db.execute(f"ALTER TABLE actions ADD COLUMN {column}")
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
     def close(self):
         self.db.close()
@@ -131,6 +132,10 @@ class Storage:
                 self.db.execute("INSERT INTO timers (guild_id, key, tool, args, due) VALUES (?, ?, ?, ?, ?)",
                                 (guild_id, key, tool, json.dumps(args), due or int(time.time()) + minutes * 60))
 
+    def timer(self, guild_id: int, key: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM timers WHERE guild_id = ? AND key = ?", (guild_id, key)).fetchone()
+        return {**dict(row), "args": json.loads(row["args"])} if row else None
+
     def due_timers(self) -> list[dict]:
         return [{**dict(r), "args": json.loads(r["args"])} for r in self.db.execute(
             "SELECT * FROM timers WHERE due <= ? ORDER BY due", (int(time.time()),))]
@@ -141,6 +146,17 @@ class Storage:
                 for r in self.db.execute("SELECT * FROM timers WHERE guild_id = ? AND key LIKE 'later:%' "
                                          "ORDER BY due", (guild_id,))]
 
-    def drop_timer(self, timer_id: int):
+    # `due` is compared too: SQLite can give a new timer the ID of a deleted one.
+    def postpone(self, timer: dict) -> bool:
+        """Done right before running one, so it comes back if it fails or the bot stops halfway.
+        Waits longer each time, up to an hour. False if it was cancelled in the meantime."""
+        due = int(time.time()) + min(60 * 2 ** timer["tries"], 3600)
         with self.db:
-            self.db.execute("DELETE FROM timers WHERE id = ?", (timer_id,))
+            found = self.db.execute("UPDATE timers SET due = ?, tries = tries + 1 WHERE id = ? AND due = ?",
+                                    (due, timer["id"], timer["due"])).rowcount
+        timer.update(due=due, tries=timer["tries"] + 1)
+        return bool(found)
+
+    def drop_timer(self, timer: dict):
+        with self.db:
+            self.db.execute("DELETE FROM timers WHERE id = ? AND due = ?", (timer["id"], timer["due"]))

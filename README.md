@@ -21,9 +21,13 @@ You need Python 3.10 or newer, a Discord account and at least one AI key.
 
 - Open the [Developer Portal](https://discord.com/developers/applications), press **New Application** and name it.
 - Under **Bot**, turn on **Server Members Intent** and **Message Content Intent**. Press **Reset Token** and copy the token.
-- Under **OAuth2 > URL Generator**, tick `bot`, then the permissions for what it should do: View Channels,
-  Send Messages, Read Message History, Manage Messages, Moderate Members, Manage Roles, Manage Channels,
-  Kick Members, Ban Members. Open the link it makes to invite the bot to your server.
+- Under **OAuth2 > URL Generator**, tick `bot`, then the permissions for what it should do. It can't do more than you tick.
+  - To talk: View Channels, Send Messages, Send Messages in Threads, Embed Links, Add Reactions, Read Message History
+  - For people: Moderate Members, Kick Members, Ban Members, Manage Nicknames, Move Members
+  - For messages: Manage Messages, Pin Messages, Create Polls, Mention Everyone
+  - For the server: Manage Roles, Manage Channels, Manage Server, View Audit Log
+  - To lock threads and voice channels too: Create Public Threads, Create Private Threads, Connect
+- Open the link it makes to invite the bot to your server.
 
 **2. Get an AI key**
 
@@ -130,7 +134,7 @@ slowmode, pins, renames and created channels or roles. Kicks, sent messages and 
 ## Changing things
 
 - Name and keys: `.env`
-- Personality, limits and AI providers: `yahoo/config.py`
+- Personality, status, limits and AI providers: `yahoo/config.py`
 - A new action: add a function to `yahoo/actions.py`, and its name to `yahoo/help.py`
 - Tests: `pip install -r requirements.txt pytest pytest-asyncio`, then `python -m pytest`.
   GitHub also runs them on every change, on Linux and Windows, and checks that the Docker setup works

@@ -1,9 +1,11 @@
 @echo off
 cd /d "%~dp0"
-if not exist .venv\ready (
-  python -m venv .venv || goto fail
+rem Installs what Yahoo needs: the first time, and again when an update needs something else
+fc /b requirements.txt .venv\ready >nul 2>&1
+if errorlevel 1 (
+  if not exist .venv\Scripts\python.exe (python -m venv .venv || goto fail)
   .venv\Scripts\python -m pip install -q -r requirements.txt || goto fail
-  echo ok> .venv\ready
+  copy /y requirements.txt .venv\ready >nul
 )
 .venv\Scripts\python main.py
 pause

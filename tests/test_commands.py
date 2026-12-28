@@ -151,8 +151,8 @@ async def test_powerful_role_confirms(world):
 async def test_lock_and_unlock_restores(world):
     out = await world.says(OWNER, "yahoo lock", [("lock_channel", {})], "ok")
     calls = world.did("PUT", "/permissions/")
-    assert "locked" in out and calls[0][1].endswith(str(BOT)) and calls[1][1].endswith(str(GUILD))
-    assert discord.Permissions(int(calls[1][2]["deny"])).send_messages
+    assert "locked" in out and len(calls) == 1 and calls[0][1].endswith(str(GUILD))     # admins can type anyway
+    assert discord.Permissions(int(calls[0][2]["deny"])).send_messages
     everyone, ch = world.guild.default_role, world.guild.get_channel(GENERAL)
     await world.says(OWNER, "yahoo lock", [("lock_channel", {})], "ok")
     assert "already locked" in world.results[0]

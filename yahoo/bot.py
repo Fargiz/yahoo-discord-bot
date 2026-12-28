@@ -7,6 +7,7 @@ import re
 import time
 from collections import defaultdict, deque
 from types import SimpleNamespace
+from weakref import WeakValueDictionary
 
 import discord
 
@@ -16,7 +17,7 @@ from . import help as helping
 from .ai import AllProvidersFailed, Brain
 from .automod import AutoMod
 from .storage import Storage
-from .toolkit import Context, ToolRunner, is_mod
+from .toolkit import TROUBLE, Context, ToolRunner, is_mod, words_in
 from .upkeep import Upkeep
 
 log = logging.getLogger("yahoo.bot")
@@ -24,7 +25,7 @@ log = logging.getLogger("yahoo.bot")
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 MAX_IMAGE_BYTES = 4_000_000
 MAX_IMAGES = 3
-CALLED = re.compile(rf"\b{re.escape(config.TRIGGER_WORD)}\b(?!\.\w)", re.IGNORECASE)
+CALLED = re.compile(rf"(?<!\w){re.escape(config.TRIGGER_WORD)}(?!\w|\.\w)", re.IGNORECASE)
 
 
 def one_line(content: str, limit: int) -> str:
@@ -33,8 +34,7 @@ def one_line(content: str, limit: int) -> str:
 
 
 def describe(msg: discord.Message, limit: int = 200) -> str:
-    extra = f" [{len(msg.attachments)} attachment(s)]" if msg.attachments else ""
-    return f"{msg.author.name}: {one_line(msg.clean_content, limit)}{extra}"
+    return f"{msg.author.name}: {one_line(words_in(msg), limit)}"
 
 
 class Yahoo(discord.Client):
@@ -43,10 +43,12 @@ class Yahoo(discord.Client):
         intents.message_content = True
         intents.members = True          # needed to find people by name
         # Nothing the AI writes can ping anyone; send_message opts in explicitly.
-        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        # Longer rate limits are an error to report, instead of a silence of up to ten minutes.
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none(), max_ratelimit_timeout=60,
+                         activity=discord.CustomActivity(config.STATUS))
         self.store = store or Storage(config.DB_PATH)
         self.brain = brain or Brain()
-        self.locks = defaultdict(asyncio.Lock)      # one message at a time per person per channel
+        self.locks = WeakValueDictionary()          # one message at a time per person per channel
         self.recent_chats = defaultdict(deque)
         self.server_chats = defaultdict(deque)
         self.upkeep = Upkeep(self)
@@ -75,8 +77,6 @@ class Yahoo(discord.Client):
         self.upkeep.connected = True
         log.info("online as %s in %d server(s), AI: %s", self.user, len(self.guilds),
                  ", ".join(p.name for p in self.brain.providers) or "none")
-        await self.change_presence(activity=discord.Activity(
-            type=discord.ActivityType.listening, name="the vibes"))
 
     # ── Timed actions ────────────────────────────────────────────────────────
 
@@ -92,7 +92,8 @@ class Yahoo(discord.Client):
 
     def runner_as_me(self, guild: discord.Guild, why: str) -> ToolRunner:
         """For actions with no command behind them: they run as Yahoo."""
-        stand_in = SimpleNamespace(guild=guild, author=guild.me, channel=None, content="", id=0, jump_url=why)
+        stand_in = SimpleNamespace(guild=guild, author=guild.me, channel=None, content="", id=0, jump_url=why,
+                                   mentions=[], role_mentions=[], channel_mentions=[])
         return ToolRunner(Context(self, self.store, stand_in, system=True))
 
     async def run_timers(self):
@@ -100,28 +101,40 @@ class Yahoo(discord.Client):
             guild = self.get_guild(timer["guild_id"])
             if guild and guild.unavailable:
                 continue            # Discord outage: try again next round
-            self.store.drop_timer(timer["id"])
             if not guild:
+                self.store.drop_timer(timer)
                 continue
+            if not self.store.postpone(timer):
+                continue            # cancelled a moment ago
             runner = self.runner_as_me(guild, "scheduled")
             result = await runner.call(timer["tool"], timer["args"])
+            self.upkeep.beat()      # a few slow ones in a row aren't a hang
             log.info("timer %s: %s", timer["tool"], result)
+            if runner.try_again and timer["tries"] < config.TIMER_TRIES:
+                continue            # so that a ban or lock doesn't last forever because of an outage
+            self.store.drop_timer(timer)
+            if runner.channel:      # a series only ends when its channel is gone
+                extras.schedule_next(self.store, guild.id, timer["args"])
             if result.startswith("ERROR"):
                 await runner.post_log(f"something scheduled didn't work: {result}")
 
     # ── When to answer ───────────────────────────────────────────────────────
 
-    def is_for_me(self, message: discord.Message) -> bool:
+    def is_called(self, message: discord.Message) -> bool:
         if message.guild is None or self.user in message.mentions:
             return True
         ref = message.reference.resolved if message.reference else None
         if isinstance(ref, discord.Message) and ref.author.id == self.user.id:
             return True
-        if message.channel.id in self.store.get(message.guild.id, "always_on", []):
-            return True
         return bool(CALLED.search(message.content))
 
+    def is_for_me(self, message: discord.Message) -> bool:
+        return self.is_called(message) or message.channel.id in self.store.get(message.guild.id, "always_on", [])
+
     def chatting_too_fast(self, user_id: int) -> bool:
+        if len(self.recent_chats) > 5000:
+            for old in [k for k, seen in self.recent_chats.items() if not seen or time.monotonic() - seen[-1] > 60]:
+                del self.recent_chats[old]
         times, now = self.recent_chats[user_id], time.monotonic()
         while times and now - times[0] > 60:
             times.popleft()
@@ -149,12 +162,18 @@ class Yahoo(discord.Client):
             log.exception("automatic moderation failed")
             return False
 
-    async def on_message_edit(self, before: discord.Message, after: discord.Message):
-        if not after.author.bot and before.content != after.content:
-            await self.moderated(after, edited=True)
+    async def on_raw_message_edit(self, change: discord.RawMessageUpdateEvent):
+        """Also for messages from before the last restart. Without edited_at only a link preview was added."""
+        before, after = change.cached_message, change.message
+        if after.author.bot or not after.edited_at or (before and before.content == after.content):
+            return
+        await self.moderated(after, edited=True)
 
     async def on_member_join(self, member: discord.Member):
-        await self.automod.joined(member)
+        try:
+            await self.automod.joined(member)
+        except Exception:       # a bug there must not cost anyone their welcome
+            log.exception("raid check failed")
         if not member.pending:
             await self.greeter.arrived(member)
 
@@ -170,26 +189,28 @@ class Yahoo(discord.Client):
         mod = isinstance(message.author, discord.Member) and is_mod(self.store, message.author)
         if not mod and self.chatting_too_fast(message.author.id):
             return
-        if not mod and message.author.id != config.OWNER_ID:
+        wants_help = helping.is_question(self.readable(message))
+        if not (mod or wants_help or message.author.id == config.OWNER_ID):     # the help card needs no AI
             busy = self.server_is_busy(message.guild.id if message.guild else 0)
             if busy:
                 log.info("chat limit reached (%s) in %s", busy, message.guild or "DMs")
-                try:        # a reaction, so the limit itself can't be used to make it spam
-                    await message.add_reaction("😴" if busy == "today" else "⏳")
-                except discord.HTTPException:
-                    pass
+                if self.is_called(message):
+                    try:        # a reaction, so the limit itself can't be used to make it spam
+                        await message.add_reaction("😴" if busy == "today" else "⏳")
+                    except TROUBLE:
+                        pass
                 return
-        key = (message.channel.id, message.author.id)
+        lock = self.locks.setdefault((message.channel.id, message.author.id), asyncio.Lock())
         try:
-            async with self.locks[key]:
-                if helping.is_question(self.readable(message)):
+            async with lock:
+                if wants_help:
                     await self.show_help(message, mod)
                 else:
                     await self.answer(message, mod)
         except discord.Forbidden:
             log.warning("not allowed to reply in channel %s", message.channel.id)
-        except discord.HTTPException as e:
-            log.warning("couldn't reply: %s", e)
+        except TROUBLE as e:
+            log.warning("couldn't reply: %r", e)
 
     # ── Answering ────────────────────────────────────────────────────────────
 
@@ -211,20 +232,23 @@ class Yahoo(discord.Client):
             return message.reference.resolved
         try:
             return await message.channel.fetch_message(message.reference.message_id)
-        except discord.HTTPException:
+        except TROUBLE:
             return None
 
-    async def images(self, message: discord.Message) -> list[dict]:
-        parts = []
+    async def attached(self, message: discord.Message) -> tuple[list[dict], str]:
+        """Pictures for the AI, and a note about everything it can't open."""
+        parts, others = [], [f"sticker {s.name}" for s in message.stickers]
         for a in message.attachments:
             kind = (a.content_type or "").split(";")[0]
             if kind in IMAGE_TYPES and a.size <= MAX_IMAGE_BYTES and len(parts) < MAX_IMAGES:
                 try:
-                    data = await a.read()
-                except discord.HTTPException:
+                    data = base64.b64encode(await a.read()).decode()
+                    parts.append({"type": "image", "media_type": kind, "data": data})
                     continue
-                parts.append({"type": "image", "media_type": kind, "data": base64.b64encode(data).decode()})
-        return parts
+                except TROUBLE:
+                    pass
+            others.append(a.filename)
+        return parts, f"[attached, but you can't open it: {', '.join(others)[:300]}]" if others else ""
 
     async def context_block(self, message, replied, labels) -> str:
         """What a human mod would see on screen. Also fills in the message labels."""
@@ -239,7 +263,7 @@ class Yahoo(discord.Client):
             lines.append(f"They are replying to [replied] {describe(replied, 500)}")
         try:
             recent = [m async for m in message.channel.history(limit=config.CONTEXT_MESSAGES, before=message)]
-        except discord.HTTPException:
+        except TROUBLE:
             recent = []
         if recent:
             lines.append("Recent messages, #1 is the newest:")
@@ -257,7 +281,8 @@ class Yahoo(discord.Client):
         await message.reply(embed=card.set_thumbnail(url=self.user.display_avatar.url))
 
     async def answer(self, message: discord.Message, mod: bool):
-        said, pics = self.readable(message), await self.images(message)
+        pics, note = await self.attached(message)
+        said = f"{self.readable(message)} {note}".strip()
         if not said and not pics and not message.reference:
             said = "hey"
         convo = f"ch_{message.channel.id}" if message.guild else f"dm_{message.author.id}"
@@ -294,7 +319,6 @@ class Yahoo(discord.Client):
                                         "i'm online but i've got no AI key yet, so i can't chat or do commands")
                     return
 
-        await self.upkeep.ai_worked()
         # Receipts come from code, so they show what really happened whatever the AI says.
         reply = re.sub(r"(?m)^\s*-#.*\n?", "", reply)     # the AI may not write lookalikes
         receipts = "".join(f"\n-# ✓ {line}" for line in runner.done) if runner else ""
@@ -305,5 +329,6 @@ class Yahoo(discord.Client):
             await message.reply(final)
         except discord.HTTPException:       # the command itself may have been deleted
             await message.channel.send(final)
+        await self.upkeep.ai_worked()
         self.store.remember(convo, message.author.id, f"{speaker}{said or '[image]'}"[:1500],
                             (reply + receipts).strip()[:1500] or "...")

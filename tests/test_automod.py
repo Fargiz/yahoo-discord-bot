@@ -124,10 +124,11 @@ async def test_only_foreign_invites_go(on, monkeypatch):
 
 async def test_edited_in_scam(on):
     ch = on.guild.get_channel(GENERAL)
-    before, after = (discord.Message(state=on.bot._connection, channel=ch, data=message(now_id(), BOB, t))
-                     for t in ("hello", "free nitro https://abc.ru"))
+    before, after = (discord.Message(state=on.bot._connection, channel=ch, data={
+        **message(now_id(), BOB, t), "edited_timestamp": "2026-01-01T00:00:00+00:00"})
+        for t in ("hello", "free nitro https://abc.ru"))
     on.requests.clear()
-    await on.bot.on_message_edit(before, after)
+    await on.bot.on_raw_message_edit(SimpleNamespace(cached_message=before, message=after))
     assert deleted(on) == 1
 
 

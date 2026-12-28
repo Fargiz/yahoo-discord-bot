@@ -1,6 +1,7 @@
 """Everything you might want to tweak. Secrets and overrides come from .env."""
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,11 +16,15 @@ def env(name: str, default: str = "") -> str:
 
 
 DISCORD_TOKEN = env("DISCORD_TOKEN")
-OWNER_ID = int(env("OWNER_ID", "0"))
+OWNER_ID = int(env("OWNER_ID")) if env("OWNER_ID").isdecimal() else 0      # main.py explains what's wrong
 DB_PATH = Path(env("DATA_DIR") or ROOT) / "yahoo.db"
 
 BOT_NAME = env("BOT_NAME", "Yahoo")
-TRIGGER_WORD = BOT_NAME.lower()
+# What people type to call it. Nobody types the symbols in a name like "✨ Yahoo!".
+TRIGGER_WORD = re.sub(r"^\W+|\W+$", "", BOT_NAME.lower())
+if len(TRIGGER_WORD) < 3:
+    TRIGGER_WORD = BOT_NAME.lower()
+STATUS = f'say "{TRIGGER_WORD} help"'       # shown under its name
 HISTORY_TURNS = 20          # remembered messages per conversation
 CONTEXT_MESSAGES = 15       # recent channel messages shown to the AI for commands
 CHAT_PER_MINUTE = 8         # replies per minute for each non-mod user
@@ -50,10 +55,12 @@ MAX_STEPS = 8               # AI round trips per command
 MAX_ACTIONS = 10            # server changes per command
 CONFIRM_SECONDS = 60
 PURGE_CONFIRM_ABOVE = 25    # deleting more messages than this asks first
-STEP_TIMEOUT = 15
+STEP_TIMEOUT = 15           # seconds one AI gets to answer
+QUICK_TIMEOUT = 8           # the same while another AI can take over
 RETRY_WAIT = 10             # longest pause before trying again when every AI is briefly busy
 MAX_WAIT = 30               # longest pause for a rate limit in the middle of a command
 TIMER_CHECK_SECONDS = 15    # how often timed actions are checked
+TIMER_TRIES = 12            # when Discord has trouble, a timed action is tried again for about 7 hours
 MAX_TOKENS = 2000           # leaves room for reasoning models to think
 
 

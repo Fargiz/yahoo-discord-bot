@@ -10,6 +10,7 @@ import discord
 
 from . import cards, config
 from .ai import AllProvidersFailed
+from .toolkit import TROUBLE
 
 log = logging.getLogger("yahoo.upkeep")
 
@@ -32,7 +33,7 @@ class Upkeep:
         self.connected = False
         self.ai_down_since: float | None = None
         self.next_probe = 0.0
-        self.alerted = False
+        self.alerted: float | None = None       # when the outage began that the owner was told about
 
     def beat(self):
         try:
@@ -48,21 +49,23 @@ class Upkeep:
             self.next_probe = self.ai_down_since + config.AI_DOWN_MINUTES * 60
 
     async def ai_worked(self):
-        since, self.ai_down_since = self.ai_down_since, None
-        if self.alerted:
-            self.alerted = False
+        self.ai_down_since, since, self.alerted = None, self.alerted, None
+        if since is not None:
             await self.tell_owner(cards.ai_back(time.monotonic() - since))
 
     async def check_ai(self):
         """After a failure nobody may write for hours, so ask the AI something small to find out."""
         if self.ai_down_since is None or time.monotonic() < self.next_probe:
             return
-        self.next_probe = time.monotonic() + config.AI_PROBE_MINUTES * 60
+        since, self.next_probe = self.ai_down_since, time.monotonic() + config.AI_PROBE_MINUTES * 60
         try:
             await self.bot.brain.run("Reply with one word.", [{"role": "user", "content": "hi"}])
         except AllProvidersFailed:
-            if not self.alerted:
-                self.alerted = await self.tell_owner(cards.ai_down([p.name for p in self.bot.brain.providers]))
+            if self.alerted is None and self.ai_down_since is not None:
+                if await self.tell_owner(cards.ai_down([p.name for p in self.bot.brain.providers])):
+                    self.alerted = since
+                if self.ai_down_since is None:      # it came back while the alert was on its way
+                    await self.ai_worked()
         else:
             await self.ai_worked()
 
@@ -71,8 +74,8 @@ class Upkeep:
             owner = self.bot.get_user(config.OWNER_ID) or await self.bot.fetch_user(config.OWNER_ID)
             await owner.send(embed=discord.Embed.from_dict(card))
             return True
-        except discord.HTTPException as e:
-            log.warning("couldn't DM the owner: %s", e)
+        except TROUBLE as e:
+            log.warning("couldn't DM the owner: %r", e)
             return False
 
     async def loop(self):

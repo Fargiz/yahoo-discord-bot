@@ -25,7 +25,7 @@ def timers(world):
     ("give_role", {"member": "bobby", "role": "Helper"}, "DELETE", f"/members/{BOBBY}/roles/{R['Helper']}", None),
     ("take_role", {"member": "bob", "role": "Member"}, "PUT", f"/members/{BOB}/roles/{R['Member']}", None),
     ("set_nickname", {"member": "bob", "nickname": "clown"}, "PATCH", f"/members/{BOB}", {"nick": ""}),
-    ("lock_channel", {}, "PUT", "/permissions/", None),
+    ("lock_channel", {}, "DELETE", "/permissions/", None),
     ("set_slowmode", {"seconds": 30}, "PATCH", f"/channels/{GENERAL}", {"rate_limit_per_user": 0}),
     ("edit_channel", {"name": "chill", "topic": "x"}, "PATCH", f"/channels/{GENERAL}", {"name": "general", "topic": ""}),
     ("edit_role", {"role": "Helper", "name": "Aide", "color": "#ff8800"}, "PATCH", f"/roles/{R['Helper']}",

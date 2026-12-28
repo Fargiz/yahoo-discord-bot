@@ -53,7 +53,7 @@ ASKED = re.compile(
 
 def is_question(said: str) -> bool:
     """Only plain requests for the list: "help me with my homework" is for the AI."""
-    words = re.sub(rf"\b(hey|hi|yo|ok|pls|please|{re.escape(CALL)})\b|[^\w' ]", " ", said.lower())
+    words = re.sub(rf"(?<!\w)(hey|hi|yo|ok|pls|please|{re.escape(CALL)})(?!\w)|[^\w' ]", " ", said.lower())
     words = " ".join(words.split())
     return bool(ASKED.fullmatch(words)) and words != "me help"
 

@@ -5,10 +5,14 @@ who asked, whether they and Yahoo hold the Discord permission, role hierarchy,
 confirmation, and logging. None of that depends on the AI behaving.
 """
 
+import asyncio
 import logging
+import math
 import re
+import time
 from dataclasses import dataclass, field
 
+import aiohttp
 import discord
 
 from . import config
@@ -16,8 +20,27 @@ from . import config
 log = logging.getLogger("yahoo.tools")
 
 
+# Everything that can go wrong on the way to Discord: a refusal, a long rate limit, or no connection.
+TROUBLE = (discord.HTTPException, discord.RateLimited, aiohttp.ClientError, OSError, asyncio.TimeoutError)
+
+
 class ToolError(Exception):
     """A refusal or problem, worded so it can be shown to the user."""
+
+
+def passing(error) -> bool:
+    """For TROUBLE: does it end by itself, so that the same thing can work later?"""
+    return not isinstance(error, discord.HTTPException) or error.status >= 500 or error.status == 429
+
+
+def explain(error) -> str:
+    if isinstance(error, discord.RateLimited):
+        return f"Discord limits how often that can be done. It works again in {math.ceil(error.retry_after / 60)} min"
+    if isinstance(error, discord.Forbidden):
+        return "Discord refused, I'm missing a permission or my role is too low"
+    if isinstance(error, discord.HTTPException):
+        return f"Discord said no: {error.text or error.status}"
+    return "I couldn't reach Discord, try again in a bit"
 
 
 # ── Tool registry ────────────────────────────────────────────────────────────
@@ -74,24 +97,41 @@ def choice(description, *options):
     return {"type": "string", "enum": list(options), "description": description}
 
 
+YES, NO = {"true", "yes", "on", "1"}, {"false", "no", "off", "0"}
+
+
 def clean_args(tool: Tool, raw: dict) -> dict:
     """Models are sloppy with types, so coerce what's obvious and reject the rest."""
+    # A made-up "duration" that was quietly ignored would turn a day's ban into one forever.
+    unknown = [k for k, v in raw.items() if k not in tool.params and k != "reason" and v not in (None, "")]
+    if unknown:
+        raise ToolError(f"{tool.name} doesn't take {', '.join(unknown)}, only: {', '.join(tool.params) or 'nothing'}")
     args = {}
     for key, spec in tool.params.items():
         value = raw.get(key)
-        if value is None or value == "":
+        if isinstance(value, list):
+            value = ("|" if "|" in spec["description"] else ",").join(map(str, value))
+        if value is None or not str(value).strip():
             continue
-        try:
-            if spec["type"] == "integer":
-                value = int(value)
-            elif spec["type"] == "boolean":
-                value = value if isinstance(value, bool) else str(value).lower() == "true"
-            else:
-                value = str(value).strip()
-        except (TypeError, ValueError):
-            raise ToolError(f"{key} must be a whole number")
-        if "enum" in spec and value not in spec["enum"]:
-            raise ToolError(f"{key} must be one of: {', '.join(spec['enum'])}")
+        value = value.strip() if isinstance(value, str) else value
+        if spec["type"] == "integer":
+            try:
+                if not float(value).is_integer():
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise ToolError(f"{key} must be a whole number")
+            value = int(float(value))
+        elif spec["type"] == "boolean":
+            value = str(value).lower()
+            if value not in YES | NO:
+                raise ToolError(f"{key} must be true or false")
+            value = value in YES
+        else:
+            value = str(value)
+        if "enum" in spec:
+            value = value.lower()
+            if value not in spec["enum"]:
+                raise ToolError(f"{key} must be one of: {', '.join(spec['enum'])}")
         args[key] = value
     missing = [k for k in tool.required if k not in args]
     if missing:
@@ -101,22 +141,41 @@ def clean_args(tool: Tool, raw: dict) -> dict:
 
 # ── Name matching ────────────────────────────────────────────────────────────
 
-def pick(query: str, items, names, kind: str, label=str):
-    """Exact match first, then a unique partial match. Never guesses between several."""
+def pick(query: str, items, names, kind: str, label, pointed=(), rank=lambda item: 0):
+    """Exact match first, then a unique partial match. Never guesses between several. When things share
+    a name, the person's own message can settle it (`pointed`: the IDs they mentioned or replied to),
+    or one kind clearly comes first (the lowest `rank`)."""
     q = query.lower().strip()
     if not q:
         raise ToolError(f"which {kind}?")
-    items = list(items)
     lowered = [(i, [n.lower() for n in names(i) if n]) for i in items]
-    found = ([i for i, ns in lowered if q in ns]
-             or [i for i, ns in lowered if any(n.startswith(q) for n in ns)]
+    found = [i for i, ns in lowered if q in ns]
+    if len(found) > 1:
+        best = min(map(rank, found))
+        found = [i for i in found if i.id in pointed] or [i for i in found if rank(i) == best]
+    found = (found or [i for i, ns in lowered if any(n.startswith(q) for n in ns)]
              or [i for i, ns in lowered if any(q in n for n in ns)])
     if not found:
         raise ToolError(f"no {kind} matches '{query}'")
     if len(found) > 1:
         options = ", ".join(label(i) for i in found[:8])
-        raise ToolError(f"several {kind}s match '{query}': {options}. Ask which one.")
+        raise ToolError(f"several {kind}s match '{query}': {options}. Ask which one, then use its id.")
     return found[0]
+
+
+VOICE = (discord.VoiceChannel, discord.StageChannel)
+# Every new server has a text channel "general" and a voice channel "General". People mean the first.
+KIND_SAID = re.compile(r"(.+?) (voice channel|voice|vc|text channel|channel|category)", re.IGNORECASE)
+CHANNEL_ORDER = (discord.TextChannel, discord.ForumChannel, discord.Thread, VOICE, discord.CategoryChannel)
+
+
+def channel_rank(channel) -> int:
+    return next((i for i, kind in enumerate(CHANNEL_ORDER) if isinstance(channel, kind)), len(CHANNEL_ORDER))
+
+
+def check_writable(channel):
+    if not isinstance(channel, discord.abc.Messageable):
+        raise ToolError(f"nothing can be posted in {channel.name} itself, it's a {channel.type}")
 
 
 def id_in(query: str) -> int | None:
@@ -126,6 +185,19 @@ def id_in(query: str) -> int | None:
 
 def safe(name) -> str:
     return discord.utils.escape_markdown(str(name))
+
+
+def words_in(msg: discord.Message) -> str:
+    """Everything a person would read in a message, not only what was typed."""
+    parts = [msg.clean_content]
+    parts += [f"[forwarded: {s.content or 'a picture or file'}]" for s in msg.message_snapshots]
+    if msg.poll:
+        parts.append(f"[poll: {msg.poll.question} ({', '.join(a.text for a in msg.poll.answers)})]")
+    # Link previews are left out: only what the author made themselves
+    parts += [f"[card: {e.title or ''} {e.description or ''}]" for e in msg.embeds if e.type == "rich"]
+    parts += [f"[sticker: {s.name}]" for s in msg.stickers]
+    parts += [f"[file: {a.filename}]" for a in msg.attachments]
+    return " ".join(p for p in parts if p)
 
 
 # ── Confirm buttons ──────────────────────────────────────────────────────────
@@ -190,6 +262,11 @@ class Context:
         """Schedule a tool call. Without minutes, cancel whatever was scheduled for this key."""
         self.store.set_timer(self.guild.id, key, minutes, tool, args)
 
+    def time_left(self, key: str) -> int | None:
+        """Minutes until what was scheduled for this key happens."""
+        timer = self.store.timer(self.guild.id, key)
+        return max(1, math.ceil((timer["due"] - time.time()) / 60)) if timer else None
+
     async def confirm(self, question: str):
         self.touched = True     # never ask the same thing twice through another provider
         view = ConfirmView(self.author.id)
@@ -198,7 +275,10 @@ class Context:
         if view.answer:
             return
         if view.answer is None:
-            await prompt.edit(view=None)
+            try:
+                await prompt.edit(view=None)
+            except TROUBLE:
+                pass                # someone deleted the question
         raise ToolError("not done: they pressed no" if view.answer is False
                         else "not done: nobody confirmed in time")
 
@@ -215,30 +295,64 @@ class Context:
                 return await self.guild.fetch_member(user_id)
             except discord.NotFound:
                 raise ToolError(f"{user_id} isn't in this server")
+        replied = self.labels.get("replied")
         return pick(query.lstrip("@"), self.guild.members,
                     lambda m: (m.name, m.display_name, m.global_name), "member",
-                    lambda m: f"{m.display_name} (username {m.name})")
+                    lambda m: f"{m.display_name} (username {m.name}, id {m.id})",
+                    {m.id for m in self.message.mentions} | ({replied.author.id} if replied else set()))
 
     def role(self, query: str) -> discord.Role:
         role_id = id_in(query)
         role = self.guild.get_role(role_id) if role_id else None
         role = role or pick(query.lstrip("@"), self.guild.roles, lambda r: (r.name,), "role",
-                            lambda r: r.name)
+                            lambda r: f"{r.name} (id {r.id}, {len(r.members)} members)",
+                            {r.id for r in self.message.role_mentions})
         if role.is_default():
             raise ToolError("that's the everyone role, can't use that")
         return role
 
-    def channel(self, query: str | None):
-        if not query or query.lower() in ("here", "this", "current"):
+    def sees(self, channel) -> bool:
+        """Whether the person asking can see it. Discord has no permission check for private threads."""
+        if isinstance(channel, discord.Thread):
+            if not channel.parent:
+                return False
+            if channel.is_private() and self.author.id not in {m.id for m in channel.members}:
+                return channel.permissions_for(self.author).manage_threads
+        return channel.permissions_for(self.author).view_channel
+
+    async def channel(self, query: str | None, only=None, strict: bool = False):
+        """`only` limits it to some kinds of channel. With `strict`, a shared name is never settled by kind."""
+        if not query or query.lower().removesuffix(" channel") in ("here", "this", "current"):
+            if isinstance(self.message.channel, discord.PartialMessageable):    # newer than the Discord library
+                raise ToolError("I don't know this kind of channel yet. They can name another one")
             return self.message.channel
         channel_id = id_in(query)
-        found = self.guild.get_channel_or_thread(channel_id) if channel_id else None
-        return found or pick(query.lstrip("#").replace(" ", "-") if "#" in query else query,
-                             [*self.guild.channels, *self.guild.threads],
-                             lambda c: (c.name, c.name.replace("-", " ")), "channel", lambda c: c.name)
+        if channel_id:
+            found = self.guild.get_channel_or_thread(channel_id)
+            if not found:       # threads are forgotten once they've been quiet for a while
+                try:
+                    found = await self.guild.fetch_channel(channel_id)
+                except (discord.NotFound, discord.Forbidden, discord.InvalidData):
+                    pass
+            if not found or not self.sees(found):
+                raise ToolError("that channel doesn't exist, or it's hidden")
+            return found
+        def plain(c):
+            return c.name.replace("-", " ").lower()
+        query = query.lstrip("#").replace("-", " ")
+        choices = [c for c in (*self.guild.channels, *self.guild.threads)
+                   if isinstance(c, only or object) and self.sees(c)]
+        said = KIND_SAID.fullmatch(query)
+        if said and not any(query.lower() in plain(c) for c in choices):    # "general voice" is a voice channel "General"
+            query, kind = said[1], said[2].lower()
+            wanted = {"v": VOICE, "t": discord.TextChannel}.get(kind[0]) or (
+                discord.CategoryChannel if kind == "category" else object)
+            choices = [c for c in choices if isinstance(c, wanted)]
+        return pick(query, choices, lambda c: (plain(c),), "channel", lambda c: f"{c.name} ({c.type}, id {c.id})",
+                    {c.id for c in self.message.channel_mentions}, (lambda c: 0) if strict else channel_rank)
 
     async def find_message(self, query: str, channel) -> discord.Message:
-        label = query.lower().strip()
+        label = query.lower().strip(" []")
         found = self.labels.get(label) or self.labels.get(f"#{label}")
         if found:
             if found.channel.id != channel.id:      # permissions were checked for `channel`
@@ -292,6 +406,8 @@ class ToolRunner:
         self.ctx = ctx
         ctx.runner = self
         self.done: list[str] = []       # receipts, written by code and not by the AI
+        self.channel = None             # where the last call took place
+        self.try_again = False          # it failed because of trouble that passes
         self.schemas = [t.schema for t in TOOLS.values()
                         if not t.hidden and (ctx.is_owner or not t.owner_only)]
 
@@ -300,9 +416,14 @@ class ToolRunner:
         return self.ctx.touched
 
     def check_perms(self, tool: Tool, channel):
+        in_thread = isinstance(channel, discord.Thread)
+        if channel is not None and "send_messages" in tool.perms:
+            check_writable(channel)
         for who, member in (("the person asking doesn't", self.ctx.author), ("I don't", self.ctx.guild.me)):
             have = channel.permissions_for(member) if channel is not None else member.guild_permissions
             for perm in tool.perms:
+                if perm == "send_messages" and in_thread:
+                    perm = "send_messages_in_threads"
                 if not getattr(have, perm):
                     raise ToolError(f"{who} have the '{perm.replace('_', ' ')}' permission")
 
@@ -326,7 +447,7 @@ class ToolRunner:
             ctx.undo = None
             channel = None
             if tool.in_channel:
-                channel = ctx.channel(args.pop("channel", None))
+                channel = self.channel = await ctx.channel(args.pop("channel", None))
                 self.check_perms(tool, channel)
                 result = await self.execute(tool, ctx, channel, **args)
             else:
@@ -334,11 +455,10 @@ class ToolRunner:
                 result = await self.execute(tool, ctx, **args)
         except ToolError as e:
             return f"ERROR: {e}"
-        except discord.Forbidden:
-            return "ERROR: Discord refused, I'm missing a permission or my role is too low"
-        except discord.HTTPException as e:
-            log.warning("%s failed: %s", name, e)
-            return f"ERROR: Discord said no: {e.text or e.status}"
+        except TROUBLE as e:
+            log.warning("%s failed: %r", name, e)
+            self.try_again = passing(e)
+            return f"ERROR: {explain(e)}"
         except AttributeError:
             log.exception("%s doesn't fit this channel type", name)
             return "ERROR: that doesn't work in this kind of channel"
@@ -347,10 +467,11 @@ class ToolRunner:
             return "ERROR: something broke on my side"
 
         if tool.changes:
-            self.done.append(result)
-            ctx.store.log_action(ctx.guild.id, ctx.author.id, name, result, ctx.message.id,
+            receipt = " ".join(result.split())      # on one line, so no text in it can pass for another receipt
+            self.done.append(receipt)
+            ctx.store.log_action(ctx.guild.id, ctx.author.id, name, receipt, ctx.message.id,
                                  None if ctx.undoing else ctx.undo, undone=ctx.undoing)
-            await self.post_log(result)
+            await self.post_log(receipt)
         return result
 
     async def execute(self, tool, *args, **kwargs):
@@ -365,10 +486,9 @@ class ToolRunner:
 
     async def post_log(self, result: str):
         self.ctx.touched = True
-        channel_id = self.ctx.store.get(self.ctx.guild.id, "log_channel")
-        channel = self.ctx.guild.get_channel(channel_id) if channel_id else None
+        channel = self.ctx.guild.get_channel(self.ctx.store.get(self.ctx.guild.id, "log_channel") or 0)
         if channel:
             try:
                 await channel.send(f"**{safe(self.ctx.author.name)}**: {result}\n-# {self.ctx.message.jump_url}"[:2000])
-            except discord.HTTPException as e:
-                log.warning("couldn't write to the log channel: %s", e)
+            except Exception as e:      # it's done already, so its answer must not get lost over this
+                log.warning("couldn't write to the log channel: %r", e)

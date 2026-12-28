@@ -21,7 +21,7 @@ def main():
     if not config.DISCORD_TOKEN:
         stop("DISCORD_TOKEN is missing. Copy .env.example to .env and fill it in.")
     if not config.OWNER_ID:
-        stop("OWNER_ID is missing in .env. Put your own Discord user ID there.")
+        stop("OWNER_ID in .env is missing or isn't a number. Put your own Discord user ID there.")
     if not any(p.key for p in config.PROVIDERS):
         print("No AI key in .env yet: the bot will be online but can't chat or take commands.", file=sys.stderr)
 

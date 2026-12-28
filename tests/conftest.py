@@ -48,6 +48,25 @@ def channel(cid, name, pos):
             "nsfw": False, "parent_id": None, "topic": None, "rate_limit_per_user": 0}
 
 
+def thread(tid, name, kind=11, archived=False):
+    return {"id": str(tid), "name": name, "type": kind, "guild_id": str(GUILD), "parent_id": str(GENERAL),
+            "owner_id": str(BOB), "message_count": 1, "member_count": 1, "rate_limit_per_user": 0, "flags": 0,
+            "thread_metadata": {"archived": archived, "auto_archive_duration": 1440, "locked": False,
+                                "archive_timestamp": "2026-01-01T00:00:00+00:00"}}
+
+
+def rule(target, allow=(), deny=(), kind=0):
+    """Who may do what in one channel. kind 0 is a role, 1 a member."""
+    return {"id": str(target), "type": kind, "allow": str(P(**dict.fromkeys(allow, True)).value),
+            "deny": str(P(**dict.fromkeys(deny, True)).value)}
+
+
+def http_error(status, code=0, text="oops"):
+    kind = {403: discord.Forbidden, 404: discord.NotFound}.get(
+        status, discord.DiscordServerError if status >= 500 else discord.HTTPException)
+    return kind(type("Resp", (), {"status": status, "reason": text})(), {"code": code, "message": text})
+
+
 MOD_PERMS = P(manage_messages=True, moderate_members=True, manage_roles=True)
 ALL = P.all()
 GUILD_DATA = lambda: {  # noqa: E731
@@ -110,6 +129,8 @@ class World:
         self.requests, self.past, self.answer, self.asked = [], [], True, []
         self.fail = {}
         self.stored, self.entrants = {}, []      # messages by ID, and who reacted with 🎉
+        self.shown = {}                          # display names of banned people
+        self.asleep, self.banned = {}, {OUTSIDER: "gone"}     # archived threads by ID, and names of banned people
         self.brain = ScriptedBrain()
         self.store = Storage(tmp_path / "t.db")
         self.bot = Yahoo(self.store, self.brain)
@@ -128,15 +149,25 @@ class World:
                 if part["name"] == "payload_json":
                     body = json.loads(part["value"])
         if not path.endswith("/typing"):
-            self.requests.append((route.method, path, body, reason))
+            self.requests.append((route.method, path, kw.get("params") if route.method == "PUT" and not body else body, reason))
         for bit, exc in self.fail.items():
-            if bit in path and route.method != "GET":
+            if bit in f"{route.method} {path}" and route.method != "GET":
                 raise exc
         if route.method == "PUT" and "/permissions/" in path:     # really apply it, so lock state sticks
             _, _, cid, _, target = path.split("/")
             ch = self.guild.get_channel(int(cid))
             kept = [o._asdict() for o in ch._overwrites if str(o.id) != target]
             ch._fill_overwrites({"permission_overwrites": [*kept, {**body, "id": target}]})
+        if route.method == "DELETE" and "/permissions/" in path:
+            _, _, cid, _, target = path.split("/")
+            ch = self.guild.get_channel(int(cid))
+            ch._fill_overwrites({"permission_overwrites": [o._asdict() for o in ch._overwrites if str(o.id) != target]})
+        if path.startswith("/channels/") and path.count("/") == 2 and route.method in ("GET", "PATCH"):
+            sleeping = self.asleep.get(int(path.rsplit("/", 1)[1]))
+            if sleeping:
+                return sleeping
+            if route.method == "GET":
+                raise http_error(404, 10003, "Unknown Channel")
         if route.method == "GET" and path.endswith("/messages"):
             before = int(kw.get("params", {}).get("before", 2**63))
             newest = sorted(self.past, key=lambda m: -int(m["id"]))
@@ -148,8 +179,20 @@ class World:
             if not found:
                 raise discord.NotFound(type("Resp", (), {"status": 404, "reason": "Not Found"})(), "gone")
             return found
+        if route.method == "PUT" and "/bans/" in path:
+            uid = int(path.rsplit("/", 1)[1])
+            self.banned[uid] = NAMES.get(uid, "gone")
+        if route.method == "DELETE" and "/bans/" in path:
+            self.banned.pop(int(path.rsplit("/", 1)[1]), None)
         if "/bans" in path and route.method == "GET":
-            return [{"user": user(OUTSIDER, "gone"), "reason": None}] if "after" not in kw.get("params", {}) else []
+            banned = [{"user": {**user(uid, name), "global_name": self.shown.get(uid)}, "reason": None}
+                      for uid, name in self.banned.items()]
+            if not path.endswith("/bans"):
+                one = [b for b in banned if b["user"]["id"] == path.rsplit("/", 1)[1]]
+                if not one:
+                    raise http_error(404, 10026, "Unknown Ban")
+                return one[0]
+            return banned if "after" not in kw.get("params", {}) else []
         if route.method == "GET" and "/members/" in path:       # everyone else is already cached
             gone = type("Resp", (), {"status": 404, "reason": "Not Found"})()
             raise discord.NotFound(gone, {"code": 10007, "message": "Unknown Member"})
@@ -181,13 +224,30 @@ class World:
             return GUILD_DATA()
         return None
 
-    async def says(self, uid, content, *script, reply_to=None):
+    def add_channel(self, cid, name, kind=0, parent=None, rules=()):
+        """kind 2 is voice, 4 a category, 15 a forum."""
+        self.bot._connection.parse_channel_create({
+            **channel(cid, name, 9), "type": kind, "guild_id": str(GUILD), "bitrate": 64000, "user_limit": 0,
+            "parent_id": str(parent) if parent else None, "permission_overwrites": list(rules), "available_tags": []})
+        return self.guild.get_channel(cid)
+
+    def add_role(self, rid, name, pos, perms=P.none()):
+        new = discord.Role(guild=self.guild, state=self.bot._connection, data=role(name, rid, pos, perms))
+        self.guild._roles[rid] = new
+        return new
+
+    def add_thread(self, tid, name, kind=11):
+        new = discord.Thread(guild=self.guild, state=self.bot._connection, data=thread(tid, name, kind))
+        self.guild._add_thread(new)
+        return new
+
+    async def says(self, uid, content, *script, reply_to=None, **extra):
         """Someone writes in #general while the AI follows `script`. Returns Yahoo's answer."""
         self.requests.clear()
         self.brain.script[:] = script
         ch = self.guild.get_channel(GENERAL)
         msg = discord.Message(state=self.bot._connection, channel=ch,
-                              data=message(now_id(bump=5), uid, content, reply_to=reply_to))
+                              data={**message(now_id(bump=5), uid, content, reply_to=reply_to), **extra})
         await self.bot.on_message(msg)
         sent = [b["content"] for m, p, b, _ in self.requests if m == "POST" and p == f"/channels/{GENERAL}/messages"]
         return sent[-1] if sent else None

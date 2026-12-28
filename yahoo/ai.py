@@ -61,6 +61,14 @@ def without_images(content, vision: bool):
     return f"{text}\n[they attached an image, but you can't see it right now]".strip()
 
 
+def parse_args(raw) -> dict | None:
+    try:
+        args = json.loads(raw or "{}") if isinstance(raw, str) or raw is None else raw
+    except json.JSONDecodeError:
+        return None
+    return args if isinstance(args, dict) else None
+
+
 class OpenAIChat:
     """One conversation with an OpenAI-compatible provider."""
 
@@ -95,30 +103,26 @@ class OpenAIChat:
                 data = await resp.json()
         except aiohttp.ClientError as e:
             raise ProviderError(f"connection problem: {type(e).__name__}", 15) from e
+        except ValueError as e:
+            raise ProviderError("the reply wasn't JSON", 5) from e
 
         try:
             choice = data["choices"][0]
             msg = choice["message"]
-        except (KeyError, IndexError, TypeError) as e:
-            raise ProviderError("unexpected response shape") from e
-
-        raw_calls = msg.get("tool_calls") or []
-        if raw_calls and choice.get("finish_reason") == "length":
+            said = msg.get("content") or ""
+            if isinstance(said, list):          # some send the text in parts
+                said = "".join(part.get("text") or "" for part in said)
+            raw_calls = msg.get("tool_calls") or []
+            calls = [Call(c.get("id") or "", c["function"]["name"], parse_args(c["function"].get("arguments")))
+                     for c in raw_calls]
+        except (KeyError, IndexError, TypeError, AttributeError) as e:
+            raise ProviderError(f"unexpected response shape: {str(data)[:200]}") from e
+        if calls and choice.get("finish_reason") == "length":
             raise ProviderError("reply was cut off in the middle of a tool call")
-
-        calls = []
-        for c in raw_calls:
-            try:
-                args = json.loads(c["function"].get("arguments") or "{}")
-            except json.JSONDecodeError:
-                args = None
-            calls.append(Call(c.get("id") or "", c["function"]["name"],
-                              args if isinstance(args, dict) else None))
         if calls:
             # Tool calls go back untouched: Gemini hides a required signature in them.
-            self.messages.append({"role": "assistant", "content": msg.get("content") or "",
-                                  "tool_calls": raw_calls})
-        return Step((msg.get("content") or "").strip(), calls)
+            self.messages.append({"role": "assistant", "content": said, "tool_calls": raw_calls})
+        return Step(said.strip(), calls)
 
     def add_results(self, results: list[tuple[Call, str]]):
         for call, output in results:
@@ -156,23 +160,23 @@ class Brain:
         raise AllProvidersFailed
 
     async def _first_answer(self, usable, system, messages, runner) -> str | None:
-        for p in usable:
-            if time.monotonic() < self.ready_at.get(p.name, 0):
-                continue
+        ready = [p for p in usable if time.monotonic() >= self.ready_at.get(p.name, 0)]
+        for p in ready:
+            limit = config.STEP_TIMEOUT if p is ready[-1] else config.QUICK_TIMEOUT
             try:
-                return await self._converse(p, system, messages, runner)
+                return await self._converse(p, system, messages, runner, limit)
             except (ProviderError, asyncio.TimeoutError) as e:
                 wait = e.cooldown if isinstance(e, ProviderError) else 15
                 self.ready_at[p.name] = time.monotonic() + wait
-                log.warning("%s failed (%s), resting it for %ds", p.name, e or "timed out", wait)
+                log.warning("%s failed (%s), resting it for %ds", p.name, str(e) or "timed out", wait)
                 if runner and runner.touched:
                     return "lost my train of thought halfway, so check if anything's left to do."
         return None
 
-    async def _converse(self, provider, system, messages, runner) -> str:
+    async def _converse(self, provider, system, messages, runner, limit) -> str:
         chat = self.open_chat(provider, system, messages, runner.schemas if runner else [])
         for _ in range(config.MAX_STEPS):
-            step = await self._step(chat, runner)
+            step = await self._step(chat, runner, limit)
             if not step.calls or not runner:
                 if not step.text and not (runner and runner.touched):
                     raise ProviderError("empty reply")
@@ -180,16 +184,17 @@ class Brain:
             chat.add_results([(c, await runner.call(c.name, c.args)) for c in step.calls])
         return "that's a lot of steps, so i stopped there. tell me what's left."
 
-    async def _step(self, chat, runner) -> Step:
+    async def _step(self, chat, runner, limit) -> Step:
         """One AI reply. Once a command has changed something we can't switch provider any more,
         so short hiccups and rate limits are waited out instead of leaving the job half done."""
         for attempt in range(3):
             try:
                 # Only the AI call is timed; tools may wait for someone to press confirm.
-                return await asyncio.wait_for(chat.step(), config.STEP_TIMEOUT)
+                return await asyncio.wait_for(
+                    chat.step(), config.STEP_TIMEOUT if runner and runner.touched else limit)
             except (ProviderError, asyncio.TimeoutError) as e:
                 wait = e.cooldown if isinstance(e, ProviderError) else 1
                 if attempt == 2 or not (runner and runner.touched) or wait > config.MAX_WAIT:
                     raise
-                log.info("mid-command hiccup (%s), retrying in %ds", e or "timed out", wait)
+                log.info("mid-command hiccup (%s), retrying in %ds", str(e) or "timed out", wait)
                 await asyncio.sleep(wait)

@@ -13,21 +13,24 @@ from urllib.parse import urlsplit
 import discord
 
 from . import cards, config
-from .toolkit import is_mod, safe
+from .toolkit import TROUBLE, is_mod, safe
 
 log = logging.getLogger("yahoo.automod")
 
 RULES = {"spam": "spam", "scams": "scam links", "invites": "invites to other servers",
          "raids": "raid alerts", "warnings": "automatic mutes for warnings"}
 
+# The lengths are limited so that no message can keep Yahoo busy for long.
 URL = re.compile(r"https?://[^\s<>\])]+", re.IGNORECASE)
-MASKED = re.compile(r"\[([^\]]+)\]\(\s*<?(https?://[^\s<>)]+)", re.IGNORECASE)
-NAMED_SITE = re.compile(r"\b((?:[\w-]+\.)+[a-z]{2,})\b", re.IGNORECASE)
+MASKED = re.compile(r"\[([^\]]{1,300})\]{1,5}\(\s{0,5}<?(https?://[^\s<>)]+)", re.IGNORECASE)
+NAMED_SITE = re.compile(r"\b((?:[\w-]{1,63}\.){1,5}[a-z]{2,24})\b", re.IGNORECASE)
 INVITE = re.compile(r"(?:discord\.gg|discord(?:app)?\.com/invite)/([\w-]+)", re.IGNORECASE)
 OFFICIAL = ("discord.com", "discord.gg", "discord.gift", "discord.new", "discord.media", "discordapp.com",
             "discordapp.net", "discordstatus.com", "dis.gd", "steampowered.com", "steamcommunity.com")
 COPIED = ("discord", "discordapp", "steamcommunity", "steampowered")
-REAL_WORDS = {"discard"}
+REAL_WORDS = {"discard", "discards", "discover"}
+# Talking about free Robux next to one of these is a GIF or a video, not a trap.
+HARMLESS = ("tenor.com", "giphy.com", "klipy.com", "youtube.com", "youtu.be", "twitch.tv", "roblox.com", "spotify.com")
 BAIT = re.compile(r"\b(free|gift|claim|airdrop|giveaway)\b.{0,60}\b(nitro|robux|steam\s*(gift|card)|usdt|crypto)\b"
                   r"|\b(nitro|robux|steam\s*(gift|card))\b.{0,60}\b(free|gift|claim|airdrop|giveaway)\b",
                   re.IGNORECASE | re.DOTALL)
@@ -40,8 +43,8 @@ def host(url: str) -> str:
         return ""
 
 
-def official(name: str) -> bool:
-    return any(name == site or name.endswith("." + site) for site in OFFICIAL)
+def official(name: str, sites=OFFICIAL) -> bool:
+    return any(name == site or name.endswith("." + site) for site in sites)
 
 
 def imitates(name: str) -> bool:
@@ -63,7 +66,12 @@ def scam(text: str) -> bool:
     for shown, url in MASKED.findall(text):     # [steamcommunity.com/gift](https://somewhere-else)
         if not official(host(url)) and any(official(n.lower()) for n in NAMED_SITE.findall(shown)):
             return True
-    return bool(hosts and BAIT.search(text))
+    return any(not official(h, HARMLESS) for h in hosts) and bool(BAIT.search(text))
+
+
+def written(message: discord.Message) -> str:
+    """What they typed or forwarded."""
+    return "\n".join([message.content, *(s.content for s in message.message_snapshots)]).strip()
 
 
 class AutoMod:
@@ -79,10 +87,13 @@ class AutoMod:
         return self.bot.store.get(guild_id, "automod", {})
 
     def exempt(self, message) -> bool:
-        member = message.author
-        channel_ids = {message.channel.id, getattr(message.channel, "parent_id", None)}
+        member, channel = message.author, message.channel
+        channel_ids = {channel.id, getattr(channel, "parent_id", None), getattr(channel, "category_id", None)}
+        # Channels newer than the Discord library have no permissions of their own there
+        new_kind = isinstance(channel, discord.PartialMessageable)
+        have = member.guild_permissions if new_kind else channel.permissions_for(member)
         return (member.id == message.guild.owner_id or is_mod(self.bot.store, member)
-                or message.channel.permissions_for(member).manage_messages
+                or have.manage_messages
                 or bool(channel_ids & set(self.bot.store.get(message.guild.id, "automod_ignored", []))))
 
     async def check(self, message: discord.Message, edited: bool = False) -> bool:
@@ -92,7 +103,7 @@ class AutoMod:
         on = self.rules(message.guild.id)
         if not any(on.get(r) for r in ("spam", "scams", "invites")) or self.exempt(message):
             return False
-        if on.get("scams") and scam(message.content):
+        if on.get("scams") and scam(written(message)):
             await self.punish(message, [message], "a scam link")
         elif on.get("invites") and await self.foreign_invite(message):
             await self.punish(message, [message], "an invite to another server")
@@ -111,8 +122,8 @@ class AutoMod:
         seen.append((now, message))
         while now - seen[0][0] > config.REPEAT_SECONDS:
             seen.popleft()
-        text = " ".join(message.content.lower().split())
-        same = [m for _, m in seen if text and " ".join(m.content.lower().split()) == text]
+        text = " ".join(written(message).lower().split())
+        same = [m for _, m in seen if text and " ".join(written(m).lower().split()) == text]
         fast = [m for t, m in seen if now - t <= config.FLOOD_SECONDS]
         found = None
         if len({m.id for m in message.mentions}) + len(message.role_mentions) >= config.MAX_MENTIONS:
@@ -129,7 +140,7 @@ class AutoMod:
         return found
 
     async def foreign_invite(self, message) -> bool:
-        for code in INVITE.findall(message.content)[:5]:
+        for code in list(dict.fromkeys(INVITE.findall(written(message))))[:5]:
             key = f"{message.guild.id}:{code}"
             if key not in self.own_invites:
                 try:
@@ -137,7 +148,7 @@ class AutoMod:
                     ours = bool(invite.guild and invite.guild.id == message.guild.id)
                 except discord.NotFound:
                     ours = False
-                except discord.HTTPException:
+                except TROUBLE:
                     continue            # can't tell, so leave it alone
                 if len(self.own_invites) > 2000:
                     self.own_invites.clear()
@@ -161,8 +172,8 @@ class AutoMod:
                 deleted += 1
             except discord.NotFound:
                 pass
-            except discord.HTTPException as e:
-                log.warning("couldn't delete in %s: %s", guild, e)
+            except TROUBLE as e:
+                log.warning("couldn't delete in %s: %r", guild, e)
                 break
         runner = self.bot.runner_as_me(guild, "automatic moderation")
         if deleted:
@@ -178,7 +189,7 @@ class AutoMod:
             try:
                 await message.channel.send(f"{member.mention} i removed that: {what}. next time is a mute.",
                                            delete_after=10)
-            except discord.HTTPException:
+            except TROUBLE:
                 pass
 
     async def joined(self, member: discord.Member):
@@ -200,6 +211,6 @@ class AutoMod:
         if channel:
             try:
                 await channel.send(embed=discord.Embed.from_dict(card))
-            except discord.HTTPException as e:
-                log.warning("couldn't post the raid alert: %s", e)
+            except TROUBLE as e:
+                log.warning("couldn't post the raid alert: %r", e)
         await self.bot.upkeep.tell_owner(card)

@@ -11,13 +11,14 @@ from zoneinfo import ZoneInfo
 import discord
 
 from . import config
-from .actions import RISKY_PERMISSIONS, ROLE, check_runs_server, minutes_text
-from .toolkit import Context, ToolError, choice, flag, number, safe, text, tool
+from .actions import RISKY_PERMISSIONS, ROLE, check_runs_server, check_stays, minutes_text, with_ping
+from .toolkit import TROUBLE, Context, ToolError, choice, flag, number, safe, text, tool, words_in
 
 log = logging.getLogger("yahoo.extras")
 
 PURPLE = 0x9B6CFF
 PARTY = "🎉"
+ENDED = "This giveaway has ended."
 MINUTES = number("How many minutes from now, if they said it that way")
 WHEN = text("Date and time in the server's timezone, as YYYY-MM-DD HH:MM, if they gave a clock time or a day")
 NUMBER = number("Its number from list_scheduled")
@@ -89,11 +90,14 @@ async def set_timezone(ctx: Context, timezone):
 async def set_welcome(ctx: Context, channel, on, message=None):
     check_runs_server(ctx)
     old = ctx.store.get(ctx.guild.id, "welcome")
+    if old:
+        ctx.undo = ("set_welcome", {"on": True, "channel": str(old["channel"]), "message": old["text"]})
     if not on:
         if not old:
             raise ToolError("welcome messages are already off")
         ctx.store.set(ctx.guild.id, "welcome", None)
         return "turned off welcome messages"
+    check_stays(channel)
     message = (message or (old or {}).get("text") or "welcome {member}, glad you're here")[:1500]
     ctx.store.set(ctx.guild.id, "welcome", {"channel": channel.id, "text": message})
     if not old:
@@ -142,8 +146,8 @@ class Greeter:
         if roles:
             try:
                 await member.add_roles(*roles, reason=f"automatic role via {config.BOT_NAME}")
-            except discord.HTTPException as e:
-                log.warning("couldn't give the automatic role in %s: %s", guild, e)
+            except TROUBLE as e:
+                log.warning("couldn't give the automatic role in %s: %r", guild, e)
         welcome = store.get(guild.id, "welcome")
         channel = guild.get_channel(welcome["channel"]) if welcome else None
         if not channel or self.crowded(guild.id):
@@ -152,8 +156,8 @@ class Greeter:
         try:
             await channel.send(said[:2000], allowed_mentions=discord.AllowedMentions(
                 everyone=False, roles=False, users=[member]))
-        except discord.HTTPException as e:
-            log.warning("couldn't welcome someone in %s: %s", guild, e)
+        except TROUBLE as e:
+            log.warning("couldn't welcome someone in %s: %r", guild, e)
 
     def crowded(self, guild_id: int) -> bool:
         """In a raid, welcomes would only add to the flood."""
@@ -222,21 +226,23 @@ def may_ping_everyone(member, channel):
       {"message": text("As saved"), "who": text("As saved"), "repeat": text("As saved"), "by": text("As saved"), "due": number("As saved"), "number": number("As saved")},
       perms=["view_channel", "send_messages"], in_channel=True, changes=False, hidden=True)
 async def post_scheduled(ctx: Context, channel, message, who, repeat, by, due, number):
-    if repeat != "none":        # first, so one failed post doesn't end the series
-        following = next_time(due, repeat, zone_of(ctx.store, ctx.guild.id))
-        add_scheduled(ctx, following, "post_scheduled", {
-            "message": message, "channel": str(channel.id), "who": who, "repeat": repeat, "by": by,
-            "due": following}, number)
     ping, allowed = "", discord.AllowedMentions.none()
     if who == "everyone":
         asker = ctx.guild.get_member(int(by))       # they may have lost that right since
         if asker and channel.permissions_for(asker).mention_everyone:
-            ping, allowed = "@everyone ", discord.AllowedMentions(everyone=True, users=False, roles=False)
+            ping, allowed = "@everyone", discord.AllowedMentions(everyone=True, users=False, roles=False)
     elif who != "nobody":
-        ping, allowed = f"<@{who}> ", discord.AllowedMentions(everyone=False, roles=False,
+        ping, allowed = f"<@{who}>", discord.AllowedMentions(everyone=False, roles=False,
                                                               users=[discord.Object(int(who))])
-    await channel.send(f"{ping}{message}"[:2000], allowed_mentions=allowed)
+    await channel.send(with_ping(ping, message)[:2000], allowed_mentions=allowed)
     return f"posted scheduled #{number}"
+
+
+def schedule_next(store, guild_id: int, args: dict):
+    """A repeating message comes back, also after a time that failed."""
+    if args.get("repeat", "none") != "none":
+        due = next_time(args["due"], args["repeat"], zone_of(store, guild_id))
+        store.set_timer(guild_id, f"later:{args['number']}", None, "post_scheduled", {**args, "due": due}, due=due)
 
 
 @tool("List reminders, scheduled messages and running giveaways, with their numbers.", changes=False)
@@ -245,24 +251,25 @@ async def list_scheduled(ctx: Context):
     for t in ctx.store.scheduled(ctx.guild.id):
         a = t["args"]
         channel = ctx.guild.get_channel_or_thread(int(a["channel"]))
-        if not channel or not channel.permissions_for(ctx.author).view_channel:
+        # Quiet threads aren't found, but people can still see their own things there.
+        if not (ctx.sees(channel) if channel else a["by"] == str(ctx.author.id)):
             continue
         what = f"giveaway: {a['prize']}" if "prize" in a else a["message"][:80]
         again = f", {a['repeat']}" if a.get("repeat", "none") != "none" else ""
-        lines.append(f"#{t['number']} <t:{t['due']}:f>{again} in {channel.mention}: {what}")
+        lines.append(f"#{t['number']} <t:{t['due']}:f>{again} in <#{a['channel']}>: {what}")
     return "\n".join(lines) or "nothing scheduled"
 
 
 @tool("Cancel a reminder, scheduled message or giveaway.", {"number": NUMBER}, required=["number"])
 async def cancel_scheduled(ctx: Context, number):
     t = get_scheduled(ctx, number)
-    ctx.store.drop_timer(t["id"])
+    ctx.store.drop_timer(t)
     if "prize" in t["args"]:
         try:
-            channel = ctx.guild.get_channel_or_thread(int(t["args"]["channel"]))
+            channel = await awake(await ctx.channel(t["args"]["channel"]))
             card = await channel.fetch_message(int(t["args"]["message"]))
             await card.edit(embed=giveaway_card(t["args"]["prize"], "This giveaway was cancelled."))
-        except (discord.HTTPException, AttributeError):
+        except (ToolError, *TROUBLE):
             pass                # the card is gone, and so is the giveaway
     return f"cancelled #{number}"
 
@@ -293,6 +300,13 @@ def giveaway_card(prize: str, line: str) -> discord.Embed:
     return discord.Embed(title=f"{PARTY} {prize}"[:256], description=line, color=PURPLE).set_footer(text="Giveaway")
 
 
+async def awake(channel):
+    """Threads close when they go quiet, and nothing in them can be changed until they're open again."""
+    if isinstance(channel, discord.Thread) and channel.archived:
+        await channel.edit(archived=False)
+    return channel
+
+
 @tool("Start a giveaway. People join by reacting, and Yahoo picks the winners at random when it ends.",
       {"prize": text("What they can win"), "minutes": MINUTES, "when": WHEN,
        "winners": number("How many winners, 1 to 20. Default 1.")},
@@ -304,19 +318,28 @@ async def start_giveaway(ctx: Context, channel, prize, minutes=None, when=None, 
     due = due_time(ctx, minutes, when)
     n = add_scheduled(ctx, due, "finish_giveaway", {
         "prize": prize[:200], "channel": str(channel.id), "message": "0", "winners": winners, "by": str(ctx.author.id)})
-    people = f"{winners} winners" if winners > 1 else "1 winner"
+    people, card = f"{winners} winners" if winners > 1 else "1 winner", None
     try:
         card = await channel.send(embed=giveaway_card(
             prize[:200], f"React with {PARTY} to join. {people}.\nEnds <t:{due}:R>\nHosted by {ctx.author.mention}"))
         await card.add_reaction(PARTY)
-    except discord.HTTPException:
+    except Exception:       # half a giveaway is no giveaway
         ctx.store.set_timer(ctx.guild.id, f"later:{n}", None)
+        if card:
+            try:
+                await card.delete()
+            except TROUBLE:
+                pass
         raise
     add_scheduled(ctx, due, "finish_giveaway", {
         "prize": prize[:200], "channel": str(channel.id), "message": str(card.id), "winners": winners,
         "by": str(ctx.author.id)}, n)
     ctx.undo = ("cancel_scheduled", {"number": n})
     return f"started giveaway #{n} in {channel.mention}, ends <t:{due}:F>"
+
+
+def ids_in(said: str) -> list[int]:
+    return [int(i) for i in re.findall(r"<@!?(\d+)>", said)]
 
 
 async def draw(ctx: Context, card: discord.Message, count: int, skip: set[int]) -> list[discord.Member]:
@@ -339,13 +362,17 @@ async def announce(card: discord.Message, prize: str, won: list[discord.Member],
       perms=["view_channel", "send_messages", "read_message_history"], in_channel=True, hidden=True)
 async def finish_giveaway(ctx: Context, channel, prize, message, winners, by, number):
     try:
-        card = await channel.fetch_message(int(message))
+        card = await (await awake(channel)).fetch_message(int(message))
     except discord.NotFound:
         raise ToolError(f"the giveaway for {prize} was deleted, so nobody won")
-    won = await draw(ctx, card, winners, {int(by)})
+    result = card.embeds[0].description or "" if card.embeds else ""
+    if result.startswith(ENDED):        # it stopped halfway last time, and the winners must stay the same
+        won = [m for m in map(ctx.guild.get_member, ids_in(result)) if m]
+    else:
+        won = await draw(ctx, card, winners, {int(by)})
+        names = ", ".join(m.mention for m in won) or "nobody joined"
+        await card.edit(embed=giveaway_card(prize, f"{ENDED}\nWon by: {names}"))
     await announce(card, prize, won, "")
-    names = ", ".join(m.mention for m in won) or "nobody joined"
-    await card.edit(embed=giveaway_card(prize, f"This giveaway has ended.\nWon by: {names}"))
     return f"ended the giveaway for {safe(prize)}, won by {', '.join(safe(m.name) for m in won) or 'nobody'}"
 
 
@@ -355,9 +382,13 @@ async def end_giveaway(ctx: Context, number):
     if "prize" not in t["args"]:
         raise ToolError(f"#{number} isn't a giveaway")
     args = dict(t["args"])
-    channel = ctx.channel(args.pop("channel"))
-    ctx.store.drop_timer(t["id"])
-    return await finish_giveaway(ctx, channel, **args)
+    channel = await ctx.channel(args.pop("channel"))
+    ctx.store.drop_timer(t)
+    try:
+        return await finish_giveaway(ctx, channel, **args)
+    except TROUBLE:         # it still ends when it was going to
+        add_scheduled(ctx, t["due"], "finish_giveaway", t["args"], number)
+        raise
 
 
 @tool("Pick a new winner for a finished giveaway. They must reply to the giveaway or its result.",
@@ -374,11 +405,16 @@ async def reroll_giveaway(ctx: Context, channel, message):
         raise ToolError("that's not one of my giveaways. They can reply to it")
     if any(t["args"].get("message") == str(card.id) for t in ctx.store.scheduled(ctx.guild.id)):
         raise ToolError("that giveaway is still running")
-    earlier |= {int(i) for i in re.findall(r"<@!?(\d+)>", embed.description or "")}
-    won = await draw(ctx, card, 1, earlier)
+    result = embed.description or ""
+    if not result.startswith(ENDED):
+        raise ToolError("that giveaway was cancelled")
+    won = await draw(ctx, card, 1, earlier | set(ids_in(result)))
     if not won:
         raise ToolError("nobody else joined that one")
     prize = embed.title.removeprefix(PARTY).strip()
+    await awake(channel)
+    # On the card too, so nobody can win it twice.
+    await card.edit(embed=giveaway_card(prize, f"{result}\nNew winner: {won[0].mention}"[:4000]))
     await announce(card, prize, won, "new winner: ")
     return f"picked {safe(won[0].name)} as the new winner of {safe(prize)}"
 
@@ -392,7 +428,7 @@ async def reroll_giveaway(ctx: Context, channel, message):
 async def read_chat(ctx: Context, channel, hours=None):
     if hours is not None and not 1 <= hours <= 168:
         raise ToolError("i can look back 1 hour to 7 days")
-    now = discord.utils.utcnow()
+    now, zone = discord.utils.utcnow(), zone_of(ctx.store, ctx.guild.id) or datetime.timezone.utc
     since = now - datetime.timedelta(hours=hours or 48)
     lines, size = [], 0
     async for m in channel.history(limit=config.SUMMARY_MESSAGES, before=ctx.message):
@@ -400,10 +436,10 @@ async def read_chat(ctx: Context, channel, hours=None):
         away = m.author.id == ctx.author.id and now - m.created_at > datetime.timedelta(minutes=10)
         if m.created_at < since or (hours is None and away):
             break
-        if m.author.id in (ctx.client.user.id, ctx.author.id) or not (m.content or m.attachments):
+        said = " ".join(words_in(m).split())[:300]
+        if m.author.id in (ctx.client.user.id, ctx.author.id) or not said:
             continue
-        said = " ".join(m.clean_content.split())[:300] or "[picture or file]"
-        line = f"{m.created_at:%m-%d %H:%M} {m.author.name}: {said}"
+        line = f"{m.created_at.astimezone(zone):%m-%d %H:%M} {m.author.name}: {said}"
         size += len(line)
         if size > config.SUMMARY_CHARS:
             break
@@ -412,4 +448,4 @@ async def read_chat(ctx: Context, channel, hours=None):
     ctx.read_only = True
     if not lines:
         return "no messages from other people in that time"
-    return f"{len(lines)} messages in {channel.name}, oldest first, times in UTC:\n" + "\n".join(reversed(lines))
+    return f"{len(lines)} messages in {channel.name}, oldest first, times in {zone}:\n" + "\n".join(reversed(lines))

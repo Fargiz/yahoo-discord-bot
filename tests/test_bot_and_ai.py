@@ -106,11 +106,12 @@ async def test_openai_loop_keeps_signature(api):
     assert api.got[1]["messages"][3] == {"role": "tool", "tool_call_id": "c1", "content": "muted bob"}
 
 
-async def test_fallback_before_but_never_after_an_action(api):
+async def test_fallback_before_but_never_after_an_action(api, monkeypatch):
     two = [Provider("A", "k", "m", api.url), Provider("B", "k", "m", api.url)]
     api.queue = [(429, {}), (200, openai("hi"))]
     brain = Brain(two)
     assert await run(brain) == "hi" and "A" in brain.ready_at
+    monkeypatch.setattr("yahoo.ai.cooldown_for", lambda status, retry=None: 0.05)      # no need to really wait
     api.queue = [(200, openai(calls=[CALL])), (500, {})]
     r = Runner(touch=True)
     assert "halfway" in await run(Brain(two), r)

@@ -24,8 +24,8 @@ aren't saved, only a note of what was removed, whose it was and why.
 
 **What is sent to AI providers**
 
-To write a reply, the bot sends an AI provider your message, any images attached to it, the message you replied to
-and recent conversation with the bot. When someone allowed to command the bot talks to it, up to 15 recent messages
+To write a reply, the bot sends an AI provider your message, any images attached to it, the names of other attached
+files, the message you replied to and recent conversation with the bot. When someone allowed to command the bot talks to it, up to 15 recent messages
 from that channel are sent too, including other people's, with usernames, so it can understand things like "mute him".
 If that person asks for a summary, up to 300 recent messages from the channel they name are sent as well.
 These aren't saved by the bot.
