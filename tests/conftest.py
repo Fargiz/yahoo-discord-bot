@@ -150,7 +150,7 @@ class World:
         if path == "/users/@me/channels":
             return {"id": "900000000000000000", "type": 1, "recipients": [user(int(body["recipient_id"]), "x")]}
         if route.method in ("POST", "PATCH") and "/messages" in path and "bulk" not in path:
-            return message(now_id(), BOT, (body or {}).get("content", ""))
+            return message(now_id(), BOT, (body or {}).get("content") or "")
         if route.method == "PATCH" and "/members/" in path:
             return member(int(path.rsplit("/", 1)[1]))
         if route.method == "POST" and path.endswith("/roles"):
@@ -164,6 +164,10 @@ class World:
             return []
         if route.method == "PATCH" and "/roles/" in path:
             return role("x", int(path.rsplit("/", 1)[1]), 1, P.none())
+        if path.endswith("/incident-actions"):
+            return body
+        if route.method == "PATCH" and path == f"/guilds/{GUILD}":
+            return GUILD_DATA()
         return None
 
     async def says(self, uid, content, *script, reply_to=None):

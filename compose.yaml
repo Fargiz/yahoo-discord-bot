@@ -1,0 +1,13 @@
+services:
+  bot:
+    build: .
+    init: true
+    env_file: .env
+    environment:
+      WAIT_ON_SETUP_ERROR: "1"    # a wrong key waits for you instead of restarting over and over
+    volumes:
+      - data:/data
+    restart: unless-stopped
+
+volumes:
+  data:

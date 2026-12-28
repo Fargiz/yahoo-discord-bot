@@ -14,8 +14,12 @@ have their own policies.
 | Moderation actions: who asked, what was done and when | So staff can check and undo them | Until deletion is requested |
 | Server settings, such as trusted roles and the log channel | To work the way the server set it up | Until deletion is requested |
 
+The bot keeps a daily copy of this data for 7 days, so deleted data can stay in a backup for up to a week.
+
 It's stored on a private server run by Fargiz. Technical logs may also contain usernames and errors.
-The bot doesn't save images, or messages that aren't meant for it.
+The bot doesn't save images, or messages that aren't meant for it. If staff turn on automatic moderation, it checks
+every message in that server for spam and scams. That happens on the bot's own server, never with AI. The messages
+aren't saved, only a note of what was removed, whose it was and why.
 
 **What is sent to AI providers**
 

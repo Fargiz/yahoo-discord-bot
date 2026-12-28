@@ -23,6 +23,23 @@ TRIGGER_WORD = BOT_NAME.lower()
 HISTORY_TURNS = 20          # remembered messages per conversation
 CONTEXT_MESSAGES = 15       # recent channel messages shown to the AI for commands
 CHAT_PER_MINUTE = 8         # replies per minute for each non-mod user
+SERVER_PER_MINUTE = 15      # the same for a whole server, so one can't use up the free AI for all
+SERVER_PER_DAY = 300        # all DMs together count as one server
+
+# Automatic moderation. Off in every server until someone turns it on.
+FLOOD_MESSAGES, FLOOD_SECONDS = 6, 6        # this many messages this fast is spam
+REPEAT_MESSAGES, REPEAT_SECONDS = 3, 30     # so is the same text this often
+MAX_MENTIONS = 6                            # and this many mentions in one message
+STRIKE_MINUTES = 60                         # strikes count for this long
+STRIKE_MUTES = (10, 60, 1440)               # minutes muted for the 2nd, 3rd and later strikes
+WARNING_STEPS = {3: 60, 5: 1440}            # warnings → minutes muted
+RAID_SECONDS, RAID_JOINS, RAID_NEW_ACCOUNTS = 60, 15, 6
+NEW_ACCOUNT_DAYS = 7
+RAID_QUIET_MINUTES = 15                     # between alerts for the same server
+
+BACKUPS_KEPT = 7            # daily copies of the database
+AI_DOWN_MINUTES = 5         # how long every AI must fail before the owner gets a DM
+AI_PROBE_MINUTES = 10       # how often it then checks whether the AI is back
 
 MAX_STEPS = 8               # AI round trips per command
 MAX_ACTIONS = 10            # server changes per command

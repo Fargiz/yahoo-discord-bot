@@ -15,6 +15,8 @@ If you don't agree, don't use it and remove it from your server.
 **AI replies and moderation**
 
 - Replies are written by AI. They can be wrong, and they aren't professional advice.
+- If a server's staff turn on automatic moderation, the bot also deletes messages and mutes people by itself. It can
+  make mistakes, so ask that server's staff if you think it was wrong.
 - The bot can carry out moderation actions, such as muting, banning, deleting messages and changing roles, when
   someone allowed to command it asks. That person and the server's staff are responsible for those actions.
   Some can't be undone.

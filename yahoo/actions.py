@@ -10,6 +10,7 @@ import json
 import discord
 
 from . import config
+from .automod import RULES
 from .toolkit import Context, ToolError, choice, flag, id_in, number, safe, text, tool
 
 MEMBER = text("Username, display name or ID")
@@ -167,7 +168,32 @@ async def warn_member(ctx: Context, member, reason):
         note = ""
     except discord.HTTPException:
         note = ", but their DMs are closed"
+    minutes = warning_mute(ctx, total)
+    if minutes and not m.guild_permissions.administrator:
+        try:
+            await m.timeout(datetime.timedelta(minutes=minutes), reason=ctx.reason(f"warning #{total}"))
+            ctx.undo = ("unmute_member", {"member": str(m.id)})
+            note += f" and muted them for {minutes_text(minutes)}"
+        except discord.HTTPException:
+            note += ", but couldn't mute them"
     return f"warned {safe(m.name)} (warning #{total}){note}"
+
+
+def warning_steps(ctx: Context) -> dict[int, int]:
+    saved = ctx.store.get(ctx.guild.id, "warning_steps")
+    return {int(k): v for k, v in saved.items()} if saved else config.WARNING_STEPS
+
+
+def warning_mute(ctx: Context, total: int) -> int | None:
+    """Minutes to mute for this many warnings. Past the last step, every new warning repeats it."""
+    if not ctx.store.get(ctx.guild.id, "automod", {}).get("warnings"):
+        return None
+    steps = warning_steps(ctx)
+    return steps.get(total) or (steps[max(steps)] if total > max(steps) else None)
+
+
+def steps_text(steps: dict[int, int]) -> str:
+    return ", ".join(f"{n} warnings = muted for {minutes_text(m)}" for n, m in sorted(steps.items()))
 
 
 @tool("Delete all saved warnings of a member.", {"member": MEMBER}, required=["member"],
@@ -601,10 +627,73 @@ async def show_settings(ctx: Context):
         found = map(ctx.guild.get_role, ctx.store.get(ctx.guild.id, key, []))
         return ", ".join(r.name for r in found if r) or "none"
     log_channel = ctx.guild.get_channel(ctx.store.get(ctx.guild.id, "log_channel") or 0)
+    on = ctx.store.get(ctx.guild.id, "automod", {})
+    ignored = [c.name for c in map(ctx.guild.get_channel, ctx.store.get(ctx.guild.id, "automod_ignored", [])) if c]
     always = [c.name for c in map(ctx.guild.get_channel, ctx.store.get(ctx.guild.id, "always_on", [])) if c]
     return (f"Trusted mod roles: {roles('trusted_roles')}\nRank ladder, lowest first: {roles('rank_ladder')}\n"
             f"Log channel: {log_channel.name if log_channel else 'none'}\n"
-            f"Replies to everything in: {', '.join(always) or 'none'}")
+            f"Replies to everything in: {', '.join(always) or 'none'}\n"
+            f"Automatic moderation: {', '.join(name for key, name in RULES.items() if on.get(key)) or 'off'}\n"
+            f"Not checked by it: {', '.join(ignored) or 'none'}\nWarning steps: {steps_text(warning_steps(ctx))}")
+
+
+def check_runs_server(ctx: Context):
+    """Automatic moderation affects everyone, so being Yahoo's owner isn't enough."""
+    if not ctx.author.guild_permissions.manage_guild:
+        raise ToolError("the person asking doesn't have the 'manage server' permission here")
+
+
+@tool("Turn automatic moderation on or off: deletes spam, scam links or invites to other servers, warns about "
+      "raids, mutes people who collect warnings.",
+      {"rule": choice("Which part. Use all if they didn't say", "all", *RULES), "on": flag("True or false")},
+      required=["rule", "on"], perms=["manage_messages", "moderate_members"], owner_only=True)
+async def set_automod(ctx: Context, rule, on):
+    check_runs_server(ctx)
+    chosen = list(RULES) if rule == "all" else [rule]
+    ctx.undo = None
+    ctx.store.set(ctx.guild.id, "automod",
+                  {**ctx.store.get(ctx.guild.id, "automod", {}), **{r: on for r in chosen}})
+    return f"turned {'on' if on else 'off'} {', '.join(RULES[r] for r in chosen)}"
+
+
+@tool("Stop automatic moderation from checking a channel, or check it again.",
+      {"ignored": flag("True to leave the channel alone")}, required=["ignored"], in_channel=True, owner_only=True)
+async def ignore_channel(ctx: Context, channel, ignored):
+    check_runs_server(ctx)
+    ids = [i for i in ctx.store.get(ctx.guild.id, "automod_ignored", []) if i != channel.id]
+    ctx.store.set(ctx.guild.id, "automod_ignored", ids + [channel.id] if ignored else ids)
+    return f"automatic moderation {'leaves' if ignored else 'checks'} {channel.mention}{' alone' if ignored else ' again'}"
+
+
+@tool("Choose how long someone is muted when they reach a number of warnings. Turns those mutes on.",
+      {"warnings": number("How many warnings"), "mute_minutes": number("Minutes muted, 0 removes this step")},
+      required=["warnings", "mute_minutes"], perms=["moderate_members"], owner_only=True)
+async def set_warning_step(ctx: Context, warnings, mute_minutes):
+    check_runs_server(ctx)
+    if not 1 <= warnings <= 50 or not 0 <= mute_minutes <= 28 * 1440:
+        raise ToolError("use 1 to 50 warnings and a mute of up to 28 days")
+    steps = dict(warning_steps(ctx))
+    steps.pop(warnings, None)
+    if mute_minutes:
+        steps[warnings] = mute_minutes
+    if not steps:
+        raise ToolError("that's the last step. Turn off the warnings rule instead")
+    ctx.store.set(ctx.guild.id, "warning_steps", steps)
+    ctx.store.set(ctx.guild.id, "automod", {**ctx.store.get(ctx.guild.id, "automod", {}), "warnings": True})
+    return f"set the warning steps: {steps_text(steps)}"
+
+
+@tool("Pause all invites so nobody new can join, for example during a raid. Or let people join again.",
+      {"on": flag("True to pause, false to let people join again"),
+       "minutes": number("How long to pause, up to 1440. Default 60.")},
+      required=["on"], perms=["manage_guild"])
+async def pause_invites(ctx: Context, on, minutes=60):
+    if minutes > 1440:
+        raise ToolError("Discord only allows pausing invites for up to a day")
+    until = discord.utils.utcnow() + datetime.timedelta(minutes=minutes) if on else None
+    await ctx.guild.edit(invites_disabled_until=until, reason=ctx.reason("invites"))
+    ctx.undo = ("pause_invites", {"on": not on})
+    return f"paused invites for {minutes_text(minutes)}" if on else "let people join again"
 
 
 @tool("Let everyone with a role give Yahoo commands, or stop trusting that role.",

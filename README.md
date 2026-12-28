@@ -1,14 +1,17 @@
 # Yahoo
 
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+[![Tests](https://github.com/Fargiz/yahoo-discord-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/Fargiz/yahoo-discord-bot/actions/workflows/tests.yml) ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
 A Discord bot you talk to like a person. No slash commands.
 
-> hey yahoo delete that and mute him for an hour
-> yahoo move the VIP role above Member
-> yahoo promote @bob
-> yahoo lock this channel for 30 minutes and tell everyone to chill
-> yahoo undo that
+![Example chat: Sam replies "yahoo delete that and mute him for an hour" to a scam message. Yahoo does both and lists what it did. Then Sam says "yahoo unmute alex, he got hacked" and Yahoo does it.](docs/demo.gif)
+
+More things you can say:
+
+- `yahoo move the VIP role above Member`
+- `yahoo promote @bob`
+- `yahoo lock this channel for 30 minutes and tell everyone to chill`
+- `yahoo undo that`
 
 ## Make your own bot
 
@@ -44,6 +47,9 @@ Never share or upload `.env`: anyone with your token controls your bot.
 
 **4. Start it**
 
+- With [Docker](https://docs.docker.com/get-started/get-docker/), on any system: `docker compose up -d`.
+  It starts again by itself after a crash or reboot, and its memory is kept in a Docker volume.
+  `docker compose logs -f` shows what it's doing. After an update, run `docker compose up -d --build`.
 - Windows: double-click `start.bat`. The first start installs what it needs.
 - Linux or Mac:
 
@@ -68,6 +74,16 @@ ssh -t root@your-server python3 /opt/yahoo/ops/set_keys.py
 The first line installs or updates it and the second asks for your keys. The code lives in `/opt/yahoo` and
 its memory in `/var/lib/yahoo`. To see what it's doing: `journalctl -u yahoo -n 50`
 
+It looks after itself there:
+
+- A copy of its memory is saved every day in `/var/lib/yahoo/backups`, and the last 7 are kept. They're on the
+  same server, so download one now and then.
+- You get a DM if it goes offline for 5 minutes or every AI keeps failing, and another when it's back.
+  If the whole server goes down, no DM can be sent.
+
+Each server gets 15 chat replies a minute and 300 a day, so one busy server can't use up your free AI limit.
+People who command the bot aren't limited. Change the numbers in `yahoo/config.py`.
+
 Don't run the same bot token in two places, or every command happens twice.
 
 ## First things to tell it
@@ -75,6 +91,8 @@ Don't run the same bot token in two places, or every command happens twice.
 - `yahoo set the ranks to Member, Helper, Mod` (lowest first), so promote and demote work
 - `yahoo log everything in #mod-log`
 - `yahoo take commands from the Mod role`, if you want your mods to use it too
+- `yahoo turn on automod` (or just one part: spam, scams, invites, raids, warnings). It's off until you say so
+- `yahoo ignore #partners for automod`, and `yahoo mute people for a day at 5 warnings`
 
 ## What it can do
 
@@ -84,6 +102,7 @@ Don't run the same bot token in two places, or every command happens twice.
 | Messages | delete one, delete many (by person or text), pin, unpin, post, ping everyone |
 | Channels | lock, unlock, slowmode, rename, topic, create, delete |
 | Roles | give, take, promote, demote, move up/down, create, edit, delete |
+| By itself, if you turn it on | delete spam, scam links and invites, mute repeat offenders, warn you about raids, mute after too many warnings |
 | Itself | settings, trusted roles, log channel, always-on channels, forget a chat |
 
 **Time limits:** bans, locks, slowmode and given roles can end by themselves ("give her VIP for a week").
@@ -107,7 +126,8 @@ slowmode, pins, renames and created channels or roles. Kicks, sent messages and 
 - Name and keys: `.env`
 - Personality, limits and AI providers: `yahoo/config.py`
 - A new action: add a function to `yahoo/actions.py`
-- Tests: `pip install -r requirements.txt pytest pytest-asyncio`, then `python -m pytest`
+- Tests: `pip install -r requirements.txt pytest pytest-asyncio`, then `python -m pytest`.
+  GitHub also runs them on every change, on Linux and Windows, and checks that the Docker setup works
 
 ## License
 

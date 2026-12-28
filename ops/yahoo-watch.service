@@ -1,0 +1,19 @@
+[Unit]
+Description=Tells the owner if Yahoo is offline
+After=network-online.target
+ConditionPathExists=/opt/yahoo/.env
+
+[Service]
+Type=oneshot
+User=yahoo
+Group=yahoo
+WorkingDirectory=/opt/yahoo
+Environment=DATA_DIR=/var/lib/yahoo PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/yahoo/.venv/bin/python ops/watch.py
+StateDirectory=yahoo
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

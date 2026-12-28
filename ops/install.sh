@@ -9,9 +9,10 @@ tar -xzf "$1" -C "$APP" --no-same-owner
 chmod -R u=rwX,go=rX "$APP/yahoo" "$APP/ops" "$APP/main.py" "$APP/requirements.txt"
 [ -x "$APP/.venv/bin/python" ] || python3 -m venv "$APP/.venv"
 "$APP/.venv/bin/python" -m pip install -q --disable-pip-version-check -r "$APP/requirements.txt"
-install -m 644 "$APP/ops/yahoo.service" /etc/systemd/system/yahoo.service
+install -m 644 "$APP"/ops/yahoo.service "$APP"/ops/yahoo-watch.service "$APP"/ops/yahoo-watch.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable -q yahoo
+systemctl enable -q --now yahoo-watch.timer
 rm -f "$1"
 if [ -f "$APP/.env" ]; then
   systemctl restart yahoo; sleep 6

@@ -131,6 +131,12 @@ async def test_busy_ai_is_tried_again(api, monkeypatch):
     assert len(api.queue) == 1
 
 
+async def test_ai_that_recovered_meanwhile_is_tried_again(api, monkeypatch):
+    monkeypatch.setattr("yahoo.ai.cooldown_for", lambda status, retry=None: 0)
+    api.queue = [(503, {}), (200, openai("hi"))]
+    assert await run(Brain([Provider("A", "k", "m", api.url)])) == "hi"
+
+
 async def test_chat_only_provider_never_gets_commands(api):
     with pytest.raises(AllProvidersFailed):
         await run(Brain([Provider("R", "k", "m", api.url, commands=False)]), Runner())

@@ -1,0 +1,5 @@
+*
+!main.py
+!requirements.txt
+!yahoo/
+**/__pycache__

@@ -1,4 +1,6 @@
+import os
 import sys
+import time
 
 import discord
 
@@ -8,6 +10,10 @@ from yahoo import config
 def stop(problem: str):
     """Exit code 78 tells the server not to keep restarting: a person has to fix this."""
     print(problem, file=sys.stderr)
+    if os.getenv("WAIT_ON_SETUP_ERROR"):        # set in compose.yaml: Docker can't tell 78 from a crash
+        print("Waiting. Fix .env, then run: docker compose up -d", file=sys.stderr, flush=True)
+        while True:
+            time.sleep(3600)
     sys.exit(78)
 
 

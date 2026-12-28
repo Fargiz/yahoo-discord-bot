@@ -146,10 +146,10 @@ class Brain:
         usable = [p for p in self.providers if p.commands or not runner]
         for attempt in range(3):
             if attempt:         # all of them failed: wait only if one is back within seconds
-                wait = min((self.ready_at.get(p.name, 0) for p in usable), default=0) - time.monotonic()
-                if not 0 < wait <= config.RETRY_WAIT:
+                wait = min((self.ready_at.get(p.name, 0) for p in usable), default=float("inf")) - time.monotonic()
+                if wait > config.RETRY_WAIT:
                     break
-                await asyncio.sleep(wait)
+                await asyncio.sleep(max(wait, 0) + 0.05)     # sleep can end a moment early
             reply = await self._first_answer(usable, system, messages, runner)
             if reply is not None:
                 return reply

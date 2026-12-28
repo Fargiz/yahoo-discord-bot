@@ -13,8 +13,10 @@ import discord
 from . import actions  # noqa: F401  (registers the tools)
 from . import config
 from .ai import AllProvidersFailed, Brain
+from .automod import AutoMod
 from .storage import Storage
 from .toolkit import Context, ToolRunner, is_mod
+from .upkeep import Upkeep
 
 log = logging.getLogger("yahoo.bot")
 
@@ -45,20 +47,30 @@ class Yahoo(discord.Client):
         self.brain = brain or Brain()
         self.locks = defaultdict(asyncio.Lock)      # one message at a time per person per channel
         self.recent_chats = defaultdict(deque)
-        self.timer_task: asyncio.Task | None = None
+        self.server_chats = defaultdict(deque)
+        self.upkeep = Upkeep(self)
+        self.automod = AutoMod(self)
+        self.tasks: list[asyncio.Task] = []
 
     async def setup_hook(self):
         await self.brain.start()
-        self.timer_task = asyncio.create_task(self.timer_loop())
+        self.tasks = [asyncio.create_task(self.timer_loop()), asyncio.create_task(self.upkeep.loop())]
 
     async def close(self):
-        if self.timer_task:
-            self.timer_task.cancel()
+        for task in self.tasks:
+            task.cancel()
         await self.brain.close()
         await super().close()
         self.store.close()
 
+    async def on_disconnect(self):
+        self.upkeep.connected = False
+
+    async def on_resumed(self):
+        self.upkeep.connected = True
+
     async def on_ready(self):
+        self.upkeep.connected = True
         log.info("online as %s in %d server(s), AI: %s", self.user, len(self.guilds),
                  ", ".join(p.name for p in self.brain.providers) or "none")
         await self.change_presence(activity=discord.Activity(
@@ -69,11 +81,17 @@ class Yahoo(discord.Client):
     async def timer_loop(self):
         await self.wait_until_ready()
         while True:
+            self.upkeep.beat()
             try:
                 await self.run_timers()
             except Exception:
                 log.exception("timer check failed")
             await asyncio.sleep(config.TIMER_CHECK_SECONDS)
+
+    def runner_as_me(self, guild: discord.Guild, why: str) -> ToolRunner:
+        """For actions with no command behind them: they run as Yahoo."""
+        stand_in = SimpleNamespace(guild=guild, author=guild.me, channel=None, content="", id=0, jump_url=why)
+        return ToolRunner(Context(self, self.store, stand_in, system=True))
 
     async def run_timers(self):
         for timer in self.store.due_timers():
@@ -83,10 +101,7 @@ class Yahoo(discord.Client):
             self.store.drop_timer(timer["id"])
             if not guild:
                 continue
-            # There's no message behind this one, and the person may have left, so it runs as Yahoo.
-            stand_in = SimpleNamespace(guild=guild, author=guild.me, channel=None, content="", id=0,
-                                       jump_url="time limit ended")
-            runner = ToolRunner(Context(self, self.store, stand_in, system=True))
+            runner = self.runner_as_me(guild, "time limit ended")
             result = await runner.call(timer["tool"], timer["args"])
             log.info("timer %s: %s", timer["tool"], result)
             if result.startswith("ERROR"):
@@ -113,14 +128,49 @@ class Yahoo(discord.Client):
         times.append(now)
         return False
 
+    def server_is_busy(self, server_id: int) -> str | None:
+        """"now" or "today" when a server has had its share of free AI replies."""
+        times, now = self.server_chats[server_id], time.monotonic()
+        while times and now - times[0] > 86400:
+            times.popleft()
+        if len(times) >= config.SERVER_PER_DAY:
+            return "today"
+        if len(times) >= config.SERVER_PER_MINUTE and now - times[-config.SERVER_PER_MINUTE] < 60:
+            return "now"
+        times.append(now)
+        return None
+
+    async def moderated(self, message: discord.Message, edited: bool = False) -> bool:
+        try:
+            return await self.automod.check(message, edited)
+        except Exception:       # a bug here must not stop Yahoo from answering
+            log.exception("automatic moderation failed")
+            return False
+
+    async def on_message_edit(self, before: discord.Message, after: discord.Message):
+        if not after.author.bot and before.content != after.content:
+            await self.moderated(after, edited=True)
+
+    async def on_member_join(self, member: discord.Member):
+        await self.automod.joined(member)
+
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.type not in (discord.MessageType.default, discord.MessageType.reply):
             return
-        if not self.is_for_me(message):
+        if await self.moderated(message) or not self.is_for_me(message):
             return
         mod = isinstance(message.author, discord.Member) and is_mod(self.store, message.author)
         if not mod and self.chatting_too_fast(message.author.id):
             return
+        if not mod and message.author.id != config.OWNER_ID:
+            busy = self.server_is_busy(message.guild.id if message.guild else 0)
+            if busy:
+                log.info("chat limit reached (%s) in %s", busy, message.guild or "DMs")
+                try:        # a reaction, so the limit itself can't be used to make it spam
+                    await message.add_reaction("😴" if busy == "today" else "⏳")
+                except discord.HTTPException:
+                    pass
+                return
         key = (message.channel.id, message.author.id)
         try:
             async with self.locks[key]:
@@ -219,10 +269,12 @@ class Yahoo(discord.Client):
                         config.PERSONALITY + config.CHAT_ONLY,
                         past + [{"role": "user", "content": with_images(f"{quote}{speaker}{said or '[no text]'}")}])
                 except AllProvidersFailed:
+                    self.upkeep.ai_failed()
                     await message.reply("my brain's offline rn, try again in a bit" if self.brain.providers else
                                         "i'm online but i've got no AI key yet, so i can't chat or do commands")
                     return
 
+        await self.upkeep.ai_worked()
         # Receipts come from code, so they show what really happened whatever the AI says.
         reply = re.sub(r"(?m)^\s*-#.*\n?", "", reply)     # the AI may not write lookalikes
         receipts = "".join(f"\n-# ✓ {line}" for line in runner.done) if runner else ""

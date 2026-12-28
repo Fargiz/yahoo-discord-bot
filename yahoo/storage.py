@@ -3,6 +3,8 @@
 import json
 import sqlite3
 import time
+from contextlib import closing
+from pathlib import Path
 
 
 class Storage:
@@ -32,6 +34,21 @@ class Storage:
 
     def close(self):
         self.db.close()
+
+    def backup(self, folder: Path, keep: int) -> Path | None:
+        """One copy per day, made safely while the bot runs. Returns it if it was made just now."""
+        target = folder / f"yahoo-{time.strftime('%Y-%m-%d')}.db"
+        if target.exists():
+            return None
+        folder.mkdir(exist_ok=True)
+        part = target.with_suffix(".part")
+        part.unlink(missing_ok=True)
+        with closing(sqlite3.connect(part)) as copy:
+            self.db.backup(copy)
+        part.replace(target)
+        for old in sorted(folder.glob("yahoo-????-??-??.db"))[:-keep]:
+            old.unlink()
+        return target
 
     # Chat memory. user_id is the person being talked to, on both sides of the exchange.
     def remember(self, convo: str, user_id: int, said: str, reply: str, keep: int = 200):

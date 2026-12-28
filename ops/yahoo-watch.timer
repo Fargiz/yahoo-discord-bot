@@ -1,0 +1,9 @@
+[Unit]
+Description=Checks every 2 minutes that Yahoo is online
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target
