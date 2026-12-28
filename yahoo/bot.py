@@ -6,18 +6,18 @@ import logging
 import re
 import time
 from collections import defaultdict, deque
-from types import SimpleNamespace
 from weakref import WeakValueDictionary
 
 import discord
 
 from . import actions  # noqa: F401  (registers the tools)
-from . import config, extras
+from . import config, extras, memory, setup_card
 from . import help as helping
 from .ai import AllProvidersFailed, Brain
 from .automod import AutoMod
+from .reports import ReportButton, Reports
 from .storage import Storage
-from .toolkit import TROUBLE, Context, ToolRunner, is_mod, words_in
+from .toolkit import TROUBLE, Context, ToolRunner, is_mod, stand_in, words_in, yes_or_no
 from .upkeep import Upkeep
 
 log = logging.getLogger("yahoo.bot")
@@ -48,13 +48,19 @@ class Yahoo(discord.Client):
                          activity=discord.CustomActivity(config.STATUS))
         self.store = store or Storage(config.DB_PATH)
         self.brain = brain or Brain()
-        self.locks = WeakValueDictionary()          # one message at a time per person per channel
+        self.locks = WeakValueDictionary()          # one thing at a time per person and channel, and per card
+        self.questions = {}     # the one with buttons that someone has open in a channel: (channel, person) → view
         self.recent_chats = defaultdict(deque)
         self.server_chats = defaultdict(deque)
         self.upkeep = Upkeep(self)
         self.automod = AutoMod(self)
         self.greeter = extras.Greeter(self)
+        self.reports = Reports(self)
+        self.add_dynamic_items(setup_card.SetupItem, ReportButton)      # also on cards from before a restart
         self.tasks: list[asyncio.Task] = []
+
+    def lock_for(self, key) -> asyncio.Lock:
+        return self.locks.setdefault(key, asyncio.Lock())
 
     async def setup_hook(self):
         await self.brain.start()
@@ -92,9 +98,7 @@ class Yahoo(discord.Client):
 
     def runner_as_me(self, guild: discord.Guild, why: str) -> ToolRunner:
         """For actions with no command behind them: they run as Yahoo."""
-        stand_in = SimpleNamespace(guild=guild, author=guild.me, channel=None, content="", id=0, jump_url=why,
-                                   mentions=[], role_mentions=[], channel_mentions=[])
-        return ToolRunner(Context(self, self.store, stand_in, system=True))
+        return ToolRunner(Context(self, self.store, stand_in(guild, guild.me, why), system=True))
 
     async def run_timers(self):
         for timer in self.store.due_timers():
@@ -130,6 +134,21 @@ class Yahoo(discord.Client):
 
     def is_for_me(self, message: discord.Message) -> bool:
         return self.is_called(message) or message.channel.id in self.store.get(message.guild.id, "always_on", [])
+
+    def settles_question(self, message: discord.Message) -> bool:
+        """Someone may type "yes" instead of pressing the button. Right after the question that's enough. Later
+        they have to say it to Yahoo, because it could be meant for someone else."""
+        if message.author.id == self.user.id:
+            return False
+        question = self.questions.get((message.channel.id, message.author.id))
+        answer = yes_or_no(self.readable(message)) if question else None
+        if answer is not None and (question.newest and not message.reference or self.is_called(message)):
+            question.settle(answer)
+            return True
+        for (channel_id, _), other in self.questions.items():
+            if channel_id == message.channel.id:
+                other.newest = False
+        return False
 
     def chatting_too_fast(self, user_id: int) -> bool:
         if len(self.recent_chats) > 5000:
@@ -182,15 +201,22 @@ class Yahoo(discord.Client):
             await self.greeter.arrived(after)
 
     async def on_message(self, message: discord.Message):
+        if self.settles_question(message):
+            return
         if message.author.bot or message.type not in (discord.MessageType.default, discord.MessageType.reply):
             return
         if await self.moderated(message) or not self.is_for_me(message):
             return
         mod = isinstance(message.author, discord.Member) and is_mod(self.store, message.author)
-        if not mod and self.chatting_too_fast(message.author.id):
+        said = self.readable(message)
+        if self.is_called(message) and self.reports.wanted(message, said, mod):     # it has its own limit
+            needs_no_ai = self.reports.handle
+        elif not mod and self.chatting_too_fast(message.author.id):
             return
-        wants_help = helping.is_question(self.readable(message))
-        if not (mod or wants_help or message.author.id == config.OWNER_ID):     # the help card needs no AI
+        else:
+            needs_no_ai = (self.show_help if helping.is_question(said) else
+                           self.show_setup if setup_card.is_asked(said) else None)
+        if not (mod or needs_no_ai or message.author.id == config.OWNER_ID):
             busy = self.server_is_busy(message.guild.id if message.guild else 0)
             if busy:
                 log.info("chat limit reached (%s) in %s", busy, message.guild or "DMs")
@@ -200,13 +226,9 @@ class Yahoo(discord.Client):
                     except TROUBLE:
                         pass
                 return
-        lock = self.locks.setdefault((message.channel.id, message.author.id), asyncio.Lock())
         try:
-            async with lock:
-                if wants_help:
-                    await self.show_help(message, mod)
-                else:
-                    await self.answer(message, mod)
+            async with self.lock_for((message.channel.id, message.author.id)):
+                await (needs_no_ai or self.answer)(message, mod)
         except discord.Forbidden:
             log.warning("not allowed to reply in channel %s", message.channel.id)
         except TROUBLE as e:
@@ -269,6 +291,8 @@ class Yahoo(discord.Client):
         lines = [f"Channel: {getattr(message.channel, 'name', '?')}",
                  f"Asked by: {message.author.name} (display name {message.author.display_name})",
                  extras.clock_line(self.store, message.guild.id)]
+        if memory.facts(self.store, message.guild.id):
+            lines.append(memory.for_the_ai(self.store, message.guild.id))
         people = [f"{m.name} (display name {m.display_name})" for m in message.mentions if m.id != self.user.id]
         if people:
             lines.append(f"People mentioned: {', '.join(people)}")
@@ -293,6 +317,14 @@ class Yahoo(discord.Client):
             await message.reply(helping.as_text(card))
             return
         await message.reply(embed=card.set_thumbnail(url=self.user.display_avatar.url))
+
+    async def show_setup(self, message: discord.Message, mod: bool):
+        if not message.guild:
+            await message.reply("say that in your server, not here")
+        elif not mod:
+            await message.reply("only the people who run this server can change my settings")
+        else:
+            await message.reply(view=setup_card.card(message.guild, self.store, message.author))
 
     async def answer(self, message: discord.Message, mod: bool):
         started = time.monotonic()
@@ -325,9 +357,13 @@ class Yahoo(discord.Client):
             if reply is None:
                 past = self.store.recall(convo, config.HISTORY_TURNS)
                 quote = f"[replying to {describe(replied, 300)}]\n" if replied else ""
+                known = ""
+                if message.guild and memory.facts(self.store, message.guild.id):
+                    known = (f"\n\n{memory.for_the_ai(self.store, message.guild.id)}\n"
+                             f"{extras.clock_line(self.store, message.guild.id)}")
                 try:
                     reply = await self.brain.run(
-                        config.PERSONALITY + config.CHAT_ONLY,
+                        config.PERSONALITY + config.CHAT_ONLY + known,
                         past + [{"role": "user", "content": with_images(f"{quote}{speaker}{said or '[no text]'}")}])
                 except AllProvidersFailed:
                     self.upkeep.ai_failed()
@@ -337,7 +373,8 @@ class Yahoo(discord.Client):
 
         # Receipts come from code, so they show what really happened whatever the AI says.
         reply = re.sub(r"(?m)^\s*-#.*\n?", "", reply)     # the AI may not write lookalikes
-        receipts = "".join(f"\n-# ✓ {line}" for line in runner.done) if runner else ""
+        receipts = "".join([*(f"\n-# ✓ {line}" for line in runner.done),
+                            *(f"\n-# ✗ not done: {why}" for why in dict.fromkeys(runner.declined))]) if runner else ""
         receipts = receipts[:1500]
         body = reply[:2000 - len(receipts)]
         final = (body + receipts).strip() or "..."

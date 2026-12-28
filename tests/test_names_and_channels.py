@@ -9,6 +9,7 @@ import pytest
 from conftest import (BOB, BOBBY, BOT, GENERAL, GUILD, MOD, MOD_PERMS, NEWS, OUTSIDER, OWNER, P, R, http_error, message,
                       now_id, rule)
 from test_extras import do, time_passes
+from yahoo.actions import new_positions
 
 VOICE, CATEGORY, SECOND, FORUM = (3 * 10**17 + n for n in (11, 12, 13, 14))
 
@@ -187,6 +188,30 @@ async def test_move_role_when_roles_share_a_position(world):
     assert [r.name for r in order] == ["@everyone", "Member", "VIP", "Helper", "Mod", "Yahoo", "Admin"]
 
 
+def test_making_room_for_a_role():
+    """In a new server every role is at position 1. Seen on Discord: it lets Yahoo go up along with them."""
+    class Role:
+        def __init__(self, id, position):
+            self.id, self.position = id, position
+    yahoo, member, helper = Role(1, 1), Role(2, 1), Role(3, 1)
+    assert new_positions([member, helper], [yahoo]) == {helper: 2, yahoo: 3}
+    boss, far = Role(9, 2), Role(8, 7)
+    assert new_positions([member, helper], [yahoo, boss, far]) == {helper: 2, yahoo: 3, boss: 4}
+    yahoo.position = 5
+    assert new_positions([member, helper], [yahoo, far]) == {helper: 2}
+
+
+async def test_no_room_for_a_role(world):
+    for name, position in (("Member", 1), ("Helper", 1), ("Yahoo", 2), ("Mod", 3), ("Admin", 4)):
+        world.guild.get_role(R[name]).position = position
+    move = {"role": "Helper", "direction": "above", "other_role": "Member"}
+    assert await do(world, "move_role", **move) == "moved the Helper role above Member"
+    moved = {int(x["id"]): x["position"] for x in world.did("PATCH", "/roles")[0][2]}
+    assert moved == {R["Helper"]: 2, R["Yahoo"]: 3, R["Mod"]: 4, R["Admin"]: 5}
+    world.fail["/roles"] = http_error(403, 50013, "Missing Permissions")
+    assert "Drag the role" in await do(world, "move_role", **move)
+
+
 async def test_pinning_has_its_own_permission(world):
     world.store.set(GUILD, "trusted_roles", [R["Mod"]])
     gold = message(now_id(50), BOB, "gold")
@@ -258,6 +283,12 @@ async def test_undo_a_mute_puts_the_earlier_one_back(world):
 async def test_member_without_a_join_date(world):
     world.guild.get_member(BOB).joined_at = None
     assert "Joined: unknown" in await do(world, "member_info", member="bob")
+
+
+async def test_dates_are_in_the_servers_time(world):
+    assert "Joined: 2024-01-01" in await do(world, "member_info", member="bob")
+    world.store.set(GUILD, "timezone", "America/New_York")
+    assert "Joined: 2023-12-31" in await do(world, "member_info", member="bob")
 
 
 async def test_one_everyone_ping_is_enough(world):

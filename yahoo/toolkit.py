@@ -11,6 +11,8 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import discord
@@ -35,12 +37,23 @@ def passing(error) -> bool:
 
 def explain(error) -> str:
     if isinstance(error, discord.RateLimited):
-        return f"Discord limits how often that can be done. It works again in {math.ceil(error.retry_after / 60)} min"
+        minutes = math.ceil(error.retry_after / 60)     # new servers can wait a day for their second channel
+        wait = f"{minutes} min" if minutes < 100 else f"{round(minutes / 60)} hours"
+        return f"Discord limits how often that can be done. It works again in {wait}"
     if isinstance(error, discord.Forbidden):
         return "Discord refused, I'm missing a permission or my role is too low"
     if isinstance(error, discord.HTTPException):
         return f"Discord said no: {error.text or error.status}"
     return "I couldn't reach Discord, try again in a bit"
+
+
+def counted(n: int, thing: str) -> str:
+    return f"{n} {thing}{'' if n == 1 else 's'}"
+
+
+def zone_of(store, guild_id: int) -> ZoneInfo | None:
+    name = store.get(guild_id, "timezone")
+    return ZoneInfo(name) if name else None
 
 
 # ── Tool registry ────────────────────────────────────────────────────────────
@@ -56,7 +69,7 @@ class Tool:
     in_channel: bool
     changes: bool
     owner_only: bool
-    hidden: bool = False    # only for timers, the AI never sees it
+    hidden: bool = False    # only for timers and undo, the AI never sees it
 
     @property
     def acts(self) -> bool:
@@ -180,6 +193,7 @@ SMALL_WORDS = frozenset(words_of("""
 NEVER_COVERED = JOINTS | set(words_of("all both each every everyone everything not no only but if unless except them"))
 # Results the AI still has to explain
 TROUBLED = re.compile(r"ERROR|, but |, except |can't be undone")
+NOT_DONE = "not done: "     # they were asked first, and didn't confirm it
 # Don't tell it which words aren't covered: one AI took a "fam" at the end for a second message to post.
 NOT_SENT = ("[They haven't seen your reply yet. If they asked for something you haven't done, do it now. "
             "If not, do nothing more and answer them.]")
@@ -213,7 +227,7 @@ def pick(query: str, items, names, kind: str, label, pointed=(), rank=lambda ite
         raise ToolError(f"no {kind} matches '{query}'")
     if len(found) > 1:
         options = ", ".join(label(i) for i in found[:8])
-        raise ToolError(f"several {kind}s match '{query}': {options}. Ask which one, then use its id.")
+        raise ToolError(f"several {kind.replace(' or', 's or')}s match '{query}': {options}. Ask which one, then use its id.")
     return found[0]
 
 
@@ -241,6 +255,22 @@ def safe(name) -> str:
     return discord.utils.escape_markdown(str(name))
 
 
+def with_channel_names(guild: discord.Guild, said: str) -> str:
+    """For the log. Links to a channel all turn into "#unknown" once it's deleted."""
+    def name(link):
+        channel = guild.get_channel_or_thread(int(link[1]))
+        return f"#{safe(channel.name)}" if channel else link[0]
+    return re.sub(r"<#(\d+)>", name, said)
+
+
+def card_texts(components) -> list[str]:
+    """The text of the newer kind of card, which is built from parts instead of an embed."""
+    found = []
+    for part in components:
+        found += [part.content] if isinstance(part, discord.TextDisplay) else card_texts(getattr(part, "children", []))
+    return found
+
+
 def words_in(msg: discord.Message) -> str:
     """Everything a person would read in a message, not only what was typed."""
     parts = [msg.clean_content]
@@ -249,6 +279,8 @@ def words_in(msg: discord.Message) -> str:
         parts.append(f"[poll: {msg.poll.question} ({', '.join(a.text for a in msg.poll.answers)})]")
     # Link previews are left out: only what the author made themselves
     parts += [f"[card: {e.title or ''} {e.description or ''}]" for e in msg.embeds if e.type == "rich"]
+    newer = card_texts(getattr(msg, "components", []))      # missing when Discord didn't send any
+    parts += [f"[card: {' '.join(newer)}]"] if newer else []
     parts += [f"[sticker: {s.name}]" for s in msg.stickers]
     parts += [f"[file: {a.filename}]" for a in msg.attachments]
     return " ".join(p for p in parts if p)
@@ -256,11 +288,28 @@ def words_in(msg: discord.Message) -> str:
 
 # ── Confirm buttons ──────────────────────────────────────────────────────────
 
+NAME = re.compile(rf"(?<!\w){re.escape(config.TRIGGER_WORD)}(?!\w)", re.IGNORECASE)
+SAYS_YES = "yes|yeah|yea|yep|yup|sure|ok|okay|im sure|i am sure|confirm|do it|go ahead|go for it"
+SAYS_NO = "no|nah|nope|(dont|do not)( do it| do that)?|cancel( it| that)?|stop|never ?mind|forget it|leave it"
+POLITE = "pls|please|now|thanks|thx|ty"
+
+
+def yes_or_no(said: str) -> bool | None:
+    """For someone who types their answer instead of pressing a button. None if it's something else."""
+    words = " ".join(re.sub(r"[^\w\s]", " ", re.sub("['’]", "", NAME.sub(" ", said.lower()))).split())
+    for answer, ways in ((True, SAYS_YES), (False, SAYS_NO)):
+        if re.fullmatch(rf"(({POLITE}) )?({ways})( ({ways}|{POLITE}))*", words):
+            return answer
+    return None
+
+
 class ConfirmView(discord.ui.View):
     def __init__(self, user_id: int):
         super().__init__(timeout=config.CONFIRM_SECONDS)
         self.user_id = user_id
         self.answer: bool | None = None
+        self.pressed = False
+        self.newest = True      # nobody has written anything since
 
     async def interaction_check(self, interaction):
         if interaction.user.id == self.user_id:
@@ -268,9 +317,13 @@ class ConfirmView(discord.ui.View):
         await interaction.response.send_message("not your call", ephemeral=True)
         return False
 
-    async def finish(self, interaction, answer):
+    def settle(self, answer: bool):
         self.answer = answer
         self.stop()
+
+    async def finish(self, interaction, answer):
+        self.pressed = True
+        self.settle(answer)
         await interaction.response.edit_message(view=None)
 
     @discord.ui.button(label="Do it", style=discord.ButtonStyle.danger)
@@ -291,9 +344,10 @@ class Context:
     message: discord.Message
     labels: dict[str, discord.Message] = field(default_factory=dict)  # "replied", "#3" → message
     touched: bool = False
-    undo: tuple[str, dict] | None = None    # set by an action: the tool call that reverses it
+    undo: tuple[str, dict] | list[tuple[str, dict]] | None = None   # set by an action: the call(s) that reverse it
     undoing: bool = False
     system: bool = False                    # a timer finishing something that was approved earlier
+    by_hand: bool = False                   # they pressed a button or used a menu, so no AI could get it wrong
     read_only: bool = False                 # set after reading a lot of other people's messages
     runner: object = None
 
@@ -322,19 +376,27 @@ class Context:
         return max(1, math.ceil((timer["due"] - time.time()) / 60)) if timer else None
 
     async def confirm(self, question: str):
-        self.touched = True     # never ask the same thing twice through another provider
-        view = ConfirmView(self.author.id)
-        prompt = await self.message.reply(question[:1900], view=view)
-        await view.wait()
-        if view.answer:
+        if self.by_hand:
             return
-        if view.answer is None:
+        self.touched = True     # never ask the same thing twice through another provider
+        view, spot = ConfirmView(self.author.id), (self.message.channel.id, self.author.id)
+        self.client.questions[spot] = view
+        try:
+            prompt = await self.message.reply(question[:1900], view=view)
+            await view.wait()
+        finally:
+            del self.client.questions[spot]
+        if not view.pressed:
             try:
                 await prompt.edit(view=None)
             except TROUBLE:
                 pass                # someone deleted the question
-        raise ToolError("not done: they pressed no" if view.answer is False
-                        else "not done: nobody confirmed in time")
+        if view.answer:
+            return
+        why = "they said no" if view.answer is False else "nobody confirmed in time"
+        if self.runner:
+            self.runner.declined.append(why.replace("they", "you"))
+        raise ToolError(f"{NOT_DONE}{why}")
 
     # Lookups
     async def member(self, query: str) -> discord.Member:
@@ -364,6 +426,18 @@ class Context:
         if role.is_default():
             raise ToolError("that's the everyone role, can't use that")
         return role
+
+    async def role_or_member(self, query: str) -> discord.Role | discord.Member:
+        some_id = id_in(query)
+        if some_id and self.guild.get_role(some_id):
+            return self.role(query)
+        if some_id or query.lower() in ("me", "myself"):
+            return await self.member(query)
+        def names(who):
+            return (who.name,) if isinstance(who, discord.Role) else (who.name, who.display_name, who.global_name)
+        return pick(query.lstrip("@"), [*self.guild.roles[1:], *self.guild.members], names, "role or member",
+                    lambda who: f"{who.name} (a {'role' if isinstance(who, discord.Role) else 'member'}, id {who.id})",
+                    {who.id for who in (*self.message.role_mentions, *self.message.mentions)})
 
     def sees(self, channel) -> bool:
         """Whether the person asking can see it. Discord has no permission check for private threads."""
@@ -419,6 +493,20 @@ class Context:
         except discord.NotFound:
             raise ToolError("that message doesn't exist here")
 
+    def check_perms(self, perms, channel=None):
+        """Both the person asking and Yahoo need them, in this channel or else in the whole server."""
+        if channel is not None and "send_messages" in perms:
+            check_writable(channel)
+        for who, member in (("the person asking doesn't", self.author), ("I don't", self.guild.me)):
+            have = channel.permissions_for(member) if channel is not None else member.guild_permissions
+            if channel is not None and member == self.guild.me and not have.view_channel:
+                raise ToolError(f"I can't see {channel.name}. Its permissions have to let me in first")
+            for perm in perms:
+                if perm == "send_messages" and isinstance(channel, discord.Thread):
+                    perm = "send_messages_in_threads"
+                if not getattr(have, perm):
+                    raise ToolError(f"{who} have the '{perm.replace('_', ' ')}' permission")
+
     # Hierarchy
     def outranks(self, member: discord.Member) -> bool:
         return self.author.id == self.guild.owner_id or self.author.top_role > member.top_role
@@ -460,6 +548,7 @@ class ToolRunner:
         self.ctx = ctx
         ctx.runner = self
         self.done: list[str] = []       # receipts, written by code and not by the AI
+        self.declined: list[str] = []   # why something they had to confirm wasn't done
         self.replies: list[str] = []    # what the AI wants to say about each action that worked
         self.asked = words_of(asked)    # the request, and the words in it that ask for nothing more
         self.covered = SMALL_WORDS | set(words_of(config.TRIGGER_WORD))
@@ -472,29 +561,18 @@ class ToolRunner:
     def touched(self) -> bool:
         return self.ctx.touched
 
-    def check_perms(self, tool: Tool, channel):
-        in_thread = isinstance(channel, discord.Thread)
-        if channel is not None and "send_messages" in tool.perms:
-            check_writable(channel)
-        for who, member in (("the person asking doesn't", self.ctx.author), ("I don't", self.ctx.guild.me)):
-            have = channel.permissions_for(member) if channel is not None else member.guild_permissions
-            for perm in tool.perms:
-                if perm == "send_messages" and in_thread:
-                    perm = "send_messages_in_threads"
-                if not getattr(have, perm):
-                    raise ToolError(f"{who} have the '{perm.replace('_', ' ')}' permission")
-
     async def call(self, name: str, raw: dict | None) -> str:
         ctx = self.ctx
         try:
             tool = TOOLS.get(name)
-            if not tool or (tool.hidden and not ctx.system):
+            if not tool or (tool.hidden and not (ctx.system or ctx.undoing)):
                 raise ToolError(f"there is no tool called {name}")
             if raw is None:
                 raise ToolError("arguments were not valid JSON, try again")
             raw = dict(raw)
             reply = str(raw.pop("reply", None) or "").strip()
-            if not ctx.system and (not is_mod(ctx.store, ctx.author) or (tool.owner_only and not ctx.is_owner)):
+            if not ctx.system and (not (ctx.by_hand or is_mod(ctx.store, ctx.author))
+                                   or (tool.owner_only and not ctx.is_owner)):
                 raise ToolError("they aren't allowed to use that")
             if tool.changes and len(self.done) >= config.MAX_ACTIONS:
                 raise ToolError(f"hit the limit of {config.MAX_ACTIONS} actions per message")
@@ -507,10 +585,10 @@ class ToolRunner:
             channel = None
             if tool.in_channel:
                 channel = self.channel = await ctx.channel(args.pop("channel", None))
-                self.check_perms(tool, channel)
+                ctx.check_perms(tool.perms, channel)
                 result = await self.execute(tool, ctx, channel, **args)
             else:
-                self.check_perms(tool, None)
+                ctx.check_perms(tool.perms)
                 result = await self.execute(tool, ctx, **args)
         except ToolError as e:
             return f"ERROR: {e}"
@@ -528,9 +606,10 @@ class ToolRunner:
         if tool.changes:
             receipt = " ".join(result.split())      # on one line, so no text in it can pass for another receipt
             self.done.append(receipt)
-            ctx.store.log_action(ctx.guild.id, ctx.author.id, name, receipt, ctx.message.id,
+            logged = with_channel_names(ctx.guild, receipt)
+            ctx.store.log_action(ctx.guild.id, ctx.author.id, name, logged, ctx.message.id,
                                  None if ctx.undoing else ctx.undo, undone=ctx.undoing)
-            await self.post_log(receipt)
+            await self.post_log(logged)
         if tool.acts and not ctx.undoing and not TROUBLED.search(result):
             self.replies.append(reply)
             given = {k: v for k, v in raw.items() if v and k in tool.params}
@@ -547,6 +626,10 @@ class ToolRunner:
     def wrap_up(self, results: list) -> tuple[str, list]:
         """The answer the AI sent along with its actions, if that's the end of it: asking it once more takes seconds.
         It may believe it's finished after half of the request, so every word they said has to be covered."""
+        # An AI answered a "no" with "want me to go ahead?"
+        if not self.done and all(out.startswith(f"ERROR: {NOT_DONE}") for _, out in results):
+            said_no = self.declined[-1].endswith("said no")
+            return "okay, left it alone" if said_no else "no answer, so i left it alone", results
         if not (self.replies and self.replies[-1]) or any(
                 TROUBLED.search(out) or not TOOLS[call.name].acts for call, out in results):
             return "", results
@@ -578,3 +661,28 @@ class ToolRunner:
                 await channel.send(f"**{safe(self.ctx.author.name)}**: {result}\n-# {self.ctx.message.jump_url}"[:2000])
             except Exception as e:      # it's done already, so its answer must not get lost over this
                 log.warning("couldn't write to the log channel: %r", e)
+
+
+# ── Without a command ────────────────────────────────────────────────────────
+
+def stand_in(guild: discord.Guild, author: discord.Member, link: str, channel=None, message_id: int = 0):
+    """Takes the place of the command message when nobody typed one."""
+    return SimpleNamespace(guild=guild, author=author, channel=channel, content="", id=message_id, jump_url=link,
+                           mentions=[], role_mentions=[], channel_mentions=[])
+
+
+def pressed(interaction: discord.Interaction) -> ToolRunner:
+    """For buttons and menus: whoever pressed it does it, as far as their own Discord permissions go."""
+    card = interaction.message
+    press = stand_in(interaction.guild, interaction.user, card.jump_url, interaction.channel, card.id)
+    return ToolRunner(Context(interaction.client, interaction.client.store, press, by_hand=True))
+
+
+def to_them(error: str) -> str:
+    """Problems are worded for the AI. This is for when the person sees them directly."""
+    said = error.removeprefix("ERROR: ")
+    for about, direct in (("the person asking doesn't", "you don't"), ("the person asking", "you"),
+                          ("the asker's top role", "your top role"), ("the asker's", "yours"),
+                          ("they aren't", "you aren't")):
+        said = said.replace(about, direct)
+    return said

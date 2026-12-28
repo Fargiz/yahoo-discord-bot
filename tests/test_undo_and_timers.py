@@ -2,8 +2,9 @@ import sqlite3
 
 import pytest
 
-from conftest import BOB, BOBBY, BOT, GENERAL, GUILD, OUTSIDER, OWNER, R, message, now_id
+from conftest import BOB, BOBBY, BOT, GENERAL, GUILD, NEWS, OUTSIDER, OWNER, R
 from test_bot_and_ai import CALL, USER, Runner, api, openai, run  # noqa: F401
+from test_extras import do
 from yahoo.ai import Brain
 from yahoo.config import Provider
 from yahoo.storage import Storage
@@ -61,6 +62,60 @@ async def test_undo_move_role(world):
     await world.says(OWNER, "yahoo undo", UNDO, "ok")
     body = world.did("PATCH", "/roles")[0][2]
     assert {(int(x["id"]), x["position"]) for x in body} == {(R["Member"], 1), (R["Helper"], 2)}
+
+
+@pytest.mark.parametrize("before,tool,args", [
+    ({"automod": {"spam": True}}, "set_automod", {"rule": "all", "on": True}),
+    ({}, "set_automod", {"rule": "all", "on": True}),
+    ({}, "ignore_channel", {"ignored": True}),
+    ({}, "set_warning_step", {"warnings": 2, "mute_minutes": 120}),
+    ({"warning_steps": {3: 60}, "automod": {"warnings": True}}, "set_warning_step", {"warnings": 2, "mute_minutes": 120}),
+    ({"warning_steps": {2: 30, 3: 60}}, "set_warning_step", {"warnings": 2, "mute_minutes": 0}),
+    ({}, "trust_role", {"role": "Mod", "trusted": True}),
+    ({"trusted_roles": [R["Mod"]]}, "trust_role", {"role": "Mod", "trusted": False}),
+    ({}, "set_rank_ladder", {"roles": "Member, Helper"}),
+    ({"rank_ladder": [R["Member"], R["Mod"]]}, "set_rank_ladder", {"roles": "none"}),
+    ({}, "set_log_channel", {"channel": "big-news"}),
+    ({"log_channel": NEWS}, "set_log_channel", {"channel": "general"}),
+    ({"log_channel": NEWS}, "set_log_channel", {"on": False}),
+    ({}, "set_always_on", {"on": True}),
+])
+async def test_undo_settings(world, before, tool, args):
+    """"undo that" after a change of settings used to say it can't be done."""
+    for key, value in before.items():
+        world.store.set(GUILD, key, value)
+    old = await do(world, "show_settings")
+    out = await world.says(OWNER, "yahoo do it", [(tool, args)], "ok")
+    assert "✓" in out and await do(world, "show_settings") != old, out
+    out = await world.says(OWNER, "yahoo undo that", UNDO, "ok")
+    assert "✓" in out and "ERROR" not in world.results[0], world.results[0]
+    assert await do(world, "show_settings") == old
+
+
+async def test_nothing_changed_so_nothing_to_undo(world):
+    world.store.set(GUILD, "always_on", [GENERAL])
+    await world.says(OWNER, "yahoo reply to everything", [("set_always_on", {"on": True})], "ok")
+    await world.says(OWNER, "yahoo undo", UNDO, "ok")
+    assert "can't be undone" in world.results[0] and world.store.get(GUILD, "always_on") == [GENERAL]
+
+
+async def test_cleared_warnings_come_back(world, tmp_path):
+    for reason in ("spam", "more; spam"):
+        world.store.warn(GUILD, BOB, OWNER, reason)
+    old = world.store.warnings(GUILD, BOB)
+    clear = [("clear_warnings", {"member": "bob"})]
+    assert "✓ cleared 2 warnings of bob" in await world.says(OWNER, "yahoo clear bob's warnings", clear, "ok")
+    assert "has no warnings" in await do(world, "clear_warnings", member="bob")
+    assert "✓ gave bob back 2 warnings" in await world.says(OWNER, "yahoo undo", UNDO, "ok")
+    same = [{k: v for k, v in w.items() if k != "id"} for w in world.store.warnings(GUILD, BOB)]
+    assert same == [{k: v for k, v in w.items() if k != "id"} for w in old]
+    assert "no tool called" in await do(world, "give_back_warnings", member="bob", saved="[]")
+    await world.says(OWNER, "yahoo clear bob's warnings", clear, "ok")
+    with world.store.db:
+        world.store.db.execute("UPDATE actions SET at = at - 90000")
+    assert world.store.backup(tmp_path, 7)
+    await world.says(OWNER, "yahoo undo", UNDO, "ok")
+    assert "can't be undone" in world.results[0] and not world.store.warnings(GUILD, BOB)
 
 
 async def test_undo_never_skips_to_an_older_action(world):

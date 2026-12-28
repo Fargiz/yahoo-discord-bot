@@ -11,12 +11,12 @@ from zoneinfo import ZoneInfo
 import discord
 
 from . import config
-from .actions import RISKY_PERMISSIONS, ROLE, check_runs_server, check_stays, minutes_text, with_ping
-from .toolkit import TROUBLE, Context, ToolError, choice, flag, number, safe, text, tool, words_in
+from .actions import ROLE, check_runs_server, check_stays, minutes_text, risky, with_ping
+from .cards import PURPLE
+from .toolkit import TROUBLE, Context, ToolError, choice, counted, flag, number, safe, text, tool, words_in, zone_of
 
 log = logging.getLogger("yahoo.extras")
 
-PURPLE = 0x9B6CFF
 PARTY = "🎉"
 ENDED = "This giveaway has ended."
 MINUTES = number("How many minutes from now, if they said it that way")
@@ -25,11 +25,6 @@ NUMBER = number("Its number from list_scheduled")
 
 
 # ── Time ─────────────────────────────────────────────────────────────────────
-
-def zone_of(store, guild_id: int) -> ZoneInfo | None:
-    name = store.get(guild_id, "timezone")
-    return ZoneInfo(name) if name else None
-
 
 def clock_line(store, guild_id: int) -> str:
     zone = zone_of(store, guild_id)
@@ -40,14 +35,19 @@ def clock_line(store, guild_id: int) -> str:
             f"Coming days: {days}")
 
 
-def due_time(ctx: Context, minutes: int | None, when: str | None) -> int:
+def known_zone(ctx: Context) -> ZoneInfo:
     zone = zone_of(ctx.store, ctx.guild.id)
-    if minutes and not (when and zone):     # given both, the clock time is the one they said
+    if not zone:
+        raise ToolError("this server has no timezone yet. Ask which city or timezone they're in, then use set_timezone")
+    return zone
+
+
+def due_time(ctx: Context, minutes: int | None, when: str | None) -> int:
+    if minutes and not (when and zone_of(ctx.store, ctx.guild.id)):     # given both, the clock time is what they said
         return int(time.time()) + minutes * 60
     if not when:
         raise ToolError("when? ask them")
-    if not zone:
-        raise ToolError("this server has no timezone yet. Ask which city or timezone they're in, then use set_timezone")
+    zone = known_zone(ctx)
     try:
         due = int(datetime.datetime.strptime(when, "%Y-%m-%d %H:%M").replace(tzinfo=zone).timestamp())
     except ValueError:
@@ -126,10 +126,6 @@ async def set_auto_role(ctx: Context, role, on):
     return f"{'giving' if on else 'no longer giving'} new members the {safe(r.name)} role"
 
 
-def risky(role: discord.Role) -> bool:
-    return any(getattr(role.permissions, p) for p in RISKY_PERMISSIONS)
-
-
 class Greeter:
     def __init__(self, bot):
         self.bot = bot
@@ -180,6 +176,11 @@ def add_scheduled(ctx: Context, due: int, tool_name: str, args: dict, n: int | N
     return n
 
 
+def about(args: dict) -> str:
+    """What was scheduled, in a few words."""
+    return f"giveaway: {args['prize']}" if "prize" in args else args["message"][:80]
+
+
 def get_scheduled(ctx: Context, n: int) -> dict:
     for t in ctx.store.scheduled(ctx.guild.id):
         if t["number"] == n:
@@ -214,7 +215,7 @@ async def schedule_message(ctx: Context, channel, message, who, minutes=None, wh
         "by": str(ctx.author.id), "due": due})
     ctx.undo = ("cancel_scheduled", {"number": n})
     again = f", then {repeat}" if repeat != "none" else ""
-    return f"scheduled #{n} in {channel.mention} for <t:{due}:F>{again}"
+    return f"scheduled #{n} in {channel.mention} for <t:{due}:F>{again}: {safe(message[:80])}"
 
 
 def may_ping_everyone(member, channel):
@@ -245,7 +246,8 @@ def schedule_next(store, guild_id: int, args: dict):
         store.set_timer(guild_id, f"later:{args['number']}", None, "post_scheduled", {**args, "due": due}, due=due)
 
 
-@tool("List reminders, scheduled messages and running giveaways, with their numbers.", changes=False)
+@tool("List reminders, scheduled messages and running giveaways, with their numbers. What you listed before is out "
+      "of date, so look again each time they ask.", changes=False)
 async def list_scheduled(ctx: Context):
     lines = []
     for t in ctx.store.scheduled(ctx.guild.id):
@@ -254,9 +256,8 @@ async def list_scheduled(ctx: Context):
         # Quiet threads aren't found, but people can still see their own things there.
         if not (ctx.sees(channel) if channel else a["by"] == str(ctx.author.id)):
             continue
-        what = f"giveaway: {a['prize']}" if "prize" in a else a["message"][:80]
         again = f", {a['repeat']}" if a.get("repeat", "none") != "none" else ""
-        lines.append(f"#{t['number']} <t:{t['due']}:f>{again} in <#{a['channel']}>: {what}")
+        lines.append(f"#{t['number']} <t:{t['due']}:f>{again} in <#{a['channel']}>: {about(a)}")
     return "\n".join(lines) or "nothing scheduled"
 
 
@@ -271,7 +272,7 @@ async def cancel_scheduled(ctx: Context, number):
             await card.edit(embed=giveaway_card(t["args"]["prize"], "This giveaway was cancelled."))
         except (ToolError, *TROUBLE):
             pass                # the card is gone, and so is the giveaway
-    return f"cancelled #{number}"
+    return f"cancelled #{number}, {safe(about(t['args']))}"
 
 
 # ── Polls and giveaways ──────────────────────────────────────────────────────
@@ -318,10 +319,11 @@ async def start_giveaway(ctx: Context, channel, prize, minutes=None, when=None, 
     due = due_time(ctx, minutes, when)
     n = add_scheduled(ctx, due, "finish_giveaway", {
         "prize": prize[:200], "channel": str(channel.id), "message": "0", "winners": winners, "by": str(ctx.author.id)})
-    people, card = f"{winners} winners" if winners > 1 else "1 winner", None
+    card = None
     try:
         card = await channel.send(embed=giveaway_card(
-            prize[:200], f"React with {PARTY} to join. {people}.\nEnds <t:{due}:R>\nHosted by {ctx.author.mention}"))
+            prize[:200], f"React with {PARTY} to join. {counted(winners, 'winner')}.\nEnds <t:{due}:R>\n"
+                         f"Hosted by {ctx.author.mention}"))
         await card.add_reaction(PARTY)
     except Exception:       # half a giveaway is no giveaway
         ctx.store.set_timer(ctx.guild.id, f"later:{n}", None)
@@ -352,7 +354,7 @@ async def draw(ctx: Context, card: discord.Message, count: int, skip: set[int]) 
 async def announce(card: discord.Message, prize: str, won: list[discord.Member], lead: str):
     names = ", ".join(m.mention for m in won)
     await card.reply(f"{PARTY} {lead}{names} won **{safe(prize)}**!"[:2000] if won else
-                     f"nobody joined the giveaway for **{safe(prize)}**, so there's no winner",
+                     f"nobody joined the giveaway for **{safe(prize)}**, so there's no winner. (hosts can't win their own)",
                      allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=won,
                                                               replied_user=False))
 

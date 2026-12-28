@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from . import config
 
-RED, AMBER, GREEN = 0xF0476B, 0xF5A524, 0x35C98B
+RED, AMBER, GREEN, PURPLE, GREY = 0xF0476B, 0xF5A524, 0x35C98B, 0x9B6CFF, 0x80848E
 NAME = config.BOT_NAME
 
 

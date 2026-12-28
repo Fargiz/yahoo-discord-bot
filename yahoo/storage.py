@@ -41,6 +41,9 @@ class Storage:
         target = folder / f"yahoo-{time.strftime('%Y-%m-%d')}.db"
         if target.exists():
             return None
+        with self.db:       # cleared warnings can be brought back for a day or two, then they're really gone
+            self.db.execute("UPDATE actions SET undo = NULL WHERE tool = 'clear_warnings' AND at < ?",
+                            (int(time.time()) - 86400,))
         folder.mkdir(exist_ok=True)
         part = target.with_suffix(".part")
         part.unlink(missing_ok=True)
@@ -98,7 +101,12 @@ class Storage:
             return self.db.execute("DELETE FROM warnings WHERE guild_id = ? AND user_id = ?",
                                    (guild_id, user_id)).rowcount
 
-    # Action log. `batch` is the command message, `undo` the tool call that reverses the action.
+    def give_back_warnings(self, rows: list[dict]):
+        with self.db:
+            self.db.executemany("INSERT INTO warnings (guild_id, user_id, by_id, reason, at) "
+                                "VALUES (:guild_id, :user_id, :by_id, :reason, :at)", rows)
+
+    # Action log. `batch` is the command message, `undo` the tool call or calls that reverse the action.
     def log_action(self, guild_id: int, by_id: int, tool: str, summary: str, batch: int = 0,
                    undo=None, undone: bool = False):
         with self.db:

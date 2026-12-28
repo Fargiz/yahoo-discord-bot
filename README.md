@@ -12,6 +12,7 @@ More things you can say:
 - `yahoo promote @bob`
 - `yahoo lock this channel for 30 minutes and tell everyone to chill`
 - `yahoo undo that`
+- `yahoo remember movie night is Friday at 9`, and then anyone can ask when it is
 
 ## Make your own bot
 
@@ -92,39 +93,44 @@ Don't run the same bot token in two places, or every command happens twice.
 
 ## First things to tell it
 
+- `yahoo setup` opens a card with menus: the log channel, who else can command it, the welcome channel and automatic
+  moderation, which is off until you turn it on. It also shows what's in its way, like roles above its own
 - `yahoo help` shows everything it can do
 - `yahoo set the ranks to Member, Helper, Mod` (lowest first), so promote and demote work
-- `yahoo log everything in #mod-log`
-- `yahoo take commands from the Mod role`, if you want your mods to use it too
-- `yahoo turn on automod` (or just one part: spam, scams, invites, raids, warnings). It's off until you say so
 - `yahoo our timezone is London time`, so "Friday at 8" means your Friday at 8
-- `yahoo welcome new people in #general`, and `yahoo give everyone who joins the Member role`
+- `yahoo give everyone who joins the Member role`
 - `yahoo ignore #partners for automod`, and `yahoo mute people for a day at 5 warnings`
 
 ## What it can do
 
 | Area | Actions |
 |---|---|
-| People | mute, unmute, kick, ban, unban, warn, nickname, DM, move or disconnect in voice |
+| People | mute, unmute, kick, ban, unban, warn, nickname, DM, move or disconnect in voice, look up who joined lately |
 | Messages | delete one, delete many (by person or text), pin, unpin, post, ping everyone |
-| Channels | lock, unlock, slowmode, rename, topic, create, delete |
+| Channels | lock, unlock, slowmode, rename, topic, create, delete, make private ("only for staff", "only for me and bob") or public |
 | Roles | give, take, promote, demote, move up/down, create, edit, delete |
 | Community | welcome messages, roles for new members, reminders and scheduled or repeating messages, polls, giveaways, "what did I miss?" |
+| Memory | remember things about your server, so anyone can ask about them, and forget them again |
 | By itself, if you turn it on | delete spam, scam links and invites, mute repeat offenders, warn you about raids, mute after too many warnings |
-| Itself | settings, trusted roles, log channel, always-on channels, forget a chat |
+| Itself | setup card, trusted roles, log channel, always-on channels, forget a chat |
+
+**Reports:** anyone can reply `yahoo report this` to a bad message. It lands in the log channel with buttons to delete it,
+mute whoever wrote it, or ignore it. The request is removed from the chat, so nobody there sees who reported it.
 
 **Time limits:** bans, locks, slowmode and given roles can end by themselves ("give her VIP for a week").
 They survive a restart. If Yahoo was off when one ended, it catches up on the next start.
 
 **Undo:** "undo that" reverses your previous command: mutes, bans, unmutes, roles, ranks, nicknames, locks,
-slowmode, pins, renames and created channels or roles. Kicks, sent messages and deleted things can't come back.
+slowmode, pins, renames, created channels or roles, cleared warnings and Yahoo's settings. Kicks, sent messages and
+deleted things can't come back.
 
 ## How it stays safe
 
 - Only you, and roles you trust, can give commands. Everyone else can only chat.
-- You can't use Yahoo to do something your own Discord permissions and role don't allow.
+- You can't use Yahoo to do something your own Discord permissions and role don't allow. That goes for the buttons under a
+  report too.
 - Kicks, bans, pings, deleting channels or roles, giving powerful roles and deleting more than 25
-  messages wait for a button press from the person who asked.
+  messages wait until the person who asked confirms it with a button, or by typing "yes".
 - After reading a chat to sum it up, Yahoo can't change anything until your next message, so nothing written there
   can trick it.
 - Lines starting with ✓ are written by the code after an action worked, not by the AI.

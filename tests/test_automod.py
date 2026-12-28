@@ -175,5 +175,5 @@ async def test_pause_invites(on):
     body = next(b for m, p, b, _ in on.requests if "incident-actions" in p)
     assert body["invites_disabled_until"]
     assert "paused invites for 30 min" in on.results[0]
-    await on.says(OWNER, "yahoo settings", [("show_settings", {})], "ok")
+    await on.says(OWNER, "yahoo what are your settings", [("show_settings", {})], "ok")
     assert "scam links" in on.results[0] and "3 warnings = muted for 1 hour" in on.results[0]

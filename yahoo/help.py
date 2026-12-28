@@ -5,6 +5,7 @@ import re
 import discord
 
 from . import config
+from .cards import PURPLE
 
 NAME = config.BOT_NAME
 CALL = config.TRIGGER_WORD
@@ -15,11 +16,12 @@ SECTIONS = [
      ["mute bob for 10 min", "warn bob for spamming", "ban bob for a week"],
      "mute_member unmute_member kick_member ban_member unban_user warn_member clear_warnings set_nickname "
      "move_in_voice dm_member find_members member_info", False),
-    ("💬 Messages", "delete, pin, unpin, post",
-     ["delete that (as a reply)", "delete the last 20 messages from bob", "post hello in #general"],
+    ("💬 Messages", "delete, pin, unpin, post, report to the staff",
+     ["delete that (as a reply)", "delete the last 20 messages from bob", "post hello in #general",
+      "report this (as a reply, everyone can do that)"],
      "delete_message delete_messages pin_message send_message", False),
-    ("📁 Channels", "lock, unlock, slowmode, rename, topic, create, delete",
-     ["lock this channel for 30 min", "set slowmode to 10 seconds"],
+    ("📁 Channels", "lock, unlock, slowmode, rename, topic, create, delete, private or public",
+     ["lock this channel for 30 min", "set slowmode to 10 seconds", "make a private channel called mod-log"],
      "lock_channel unlock_channel set_slowmode edit_channel create_channel delete_channel", False),
     ("🎭 Roles", "give, take, promote, demote, move up or down, create, edit, delete",
      ["give bob the VIP role for a week", "promote bob", "move the VIP role above Member"],
@@ -30,15 +32,18 @@ SECTIONS = [
       "welcome new people in #general", "give everyone who joins the Member role"],
      "create_poll start_giveaway end_giveaway reroll_giveaway schedule_message list_scheduled cancel_scheduled "
      "set_welcome set_auto_role", False),
-    ("👀 Catch up", "summaries, server info, what I did lately",
-     ["what did I miss?", "sum up #general from the last 5 hours", "what did you do lately?"],
+    ("🧠 Memory", "things about this server that anyone can ask me",
+     ["remember movie night is Friday at 9", "when's movie night?", "forget the movie night thing"],
+     "remember_fact forget_fact", False),
+    ("👀 Catch up", "summaries, server info, who joined, what I did lately",
+     ["what did I miss?", "sum up #general from the last 5 hours", "who joined today?", "what did you do lately?"],
      "read_chat server_info recent_actions", False),
     ("🛡️ Protection", "spam, scam links, invites, raids, automatic mutes for warnings",
      ["turn on automod", "ignore #partners for automod", "mute people for a day at 5 warnings"],
      "set_automod ignore_channel set_warning_step", True),
     ("⚙️ Setup", "who I listen to, ranks, log channel, channels where I always reply",
-     ["take commands from the Mod role", "set the ranks to Member, Helper, Mod", "log everything in #mod-log",
-      "reply to everything in #bot-chat"],
+     ["setup (a card with menus, and what's in my way)", "take commands from the Mod role",
+      "set the ranks to Member, Helper, Mod", "log everything in #mod-log", "reply to everything in #bot-chat"],
      "trust_role set_rank_ladder set_log_channel set_always_on", True),
     ("↩️ Good to know", "undo, settings, pausing invites, timezone, forgetting a chat",
      ["undo that", "show your settings", "pause invites for an hour", "our timezone is London time", "forget this chat"],
@@ -51,23 +56,29 @@ ASKED = re.compile(
     r"|(show|list|tell)( me)? (everything|all( the)? things|what) (you|u) can do", re.IGNORECASE)
 
 
+def plain(said: str) -> str:
+    """What they want, without the greeting, the bot's name and punctuation."""
+    said = re.sub(rf"(?<!\w)(hey|hi|yo|ok|pls|please|{re.escape(CALL)})(?!\w)|[^\w' ]", " ", said.lower())
+    return " ".join(said.split())
+
+
 def is_question(said: str) -> bool:
     """Only plain requests for the list: "help me with my homework" is for the AI."""
-    words = re.sub(rf"(?<!\w)(hey|hi|yo|ok|pls|please|{re.escape(CALL)})(?!\w)|[^\w' ]", " ", said.lower())
-    words = " ".join(words.split())
+    words = plain(said)
     return bool(ASKED.fullmatch(words)) and words != "me help"
 
 
 def card(staff: bool, owner: bool, in_server: bool) -> discord.Embed:
     if not staff:
         embed = discord.Embed(
-            title=f"What {NAME} can do", color=0x9B6CFF,
+            title=f"What {NAME} can do", color=PURPLE,
             description=f"Talk to me by saying **{CALL}** in your message, replying to me or mentioning me.\n\n"
-                        "You can chat with me, vote in my polls and join my giveaways. "
-                        "Running the server is only for its staff.")
+                        "You can chat with me, ask me about this server, vote in my polls and join my giveaways. "
+                        "Running the server is only for its staff.\n\n"
+                        f"Did someone cross a line? Reply **{CALL} report this** to their message and the staff gets it.")
         return embed.set_footer(text=f"Say \"{CALL} help\" to see this again")
     embed = discord.Embed(
-        title=f"What {NAME} can do", color=0x9B6CFF,
+        title=f"What {NAME} can do", color=PURPLE,
         description=f"No commands to memorize. Start with **{CALL}** and say it your way. These are only examples."
                     + ("" if in_server else "\nSay them in a server, not here in DMs."))
     for heading, covers, examples, _, owner_only in SECTIONS:

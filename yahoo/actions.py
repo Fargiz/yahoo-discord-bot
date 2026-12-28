@@ -11,8 +11,8 @@ import discord
 
 from . import config
 from .automod import RULES
-from .toolkit import (TROUBLE, VOICE, Context, ToolError, check_writable, choice, flag, id_in, number, safe, text,
-                      tool)
+from .toolkit import (TROUBLE, VOICE, Context, ToolError, check_writable, choice, counted, flag, id_in, number, safe,
+                      text, tool, zone_of)
 
 MEMBER = text("Username, display name or ID")
 ROLE = text("Role name")
@@ -26,15 +26,24 @@ RISKY_PERMISSIONS = (
 )
 
 
+def risky(role: discord.Role) -> list[str]:
+    """What someone could do harm with if they got this role."""
+    return [p.replace("_", " ") for p in RISKY_PERMISSIONS if getattr(role.permissions, p)]
+
+
 def time_limit(what):
     return number(f"Only if they gave a time limit: minutes until {what}")
+
+
+def day_text(ctx: Context, when: datetime.datetime | None) -> str:
+    """The date in the server's timezone. In another one, someone who joined tonight joined "yesterday"."""
+    return f"{when.astimezone(zone_of(ctx.store, ctx.guild.id) or datetime.timezone.utc):%Y-%m-%d}" if when else "unknown"
 
 
 def minutes_text(minutes: int) -> str:
     for size, unit in ((1440, "day"), (60, "hour")):
         if minutes % size == 0:
-            n = minutes // size
-            return f"{n} {unit}{'s' if n > 1 else ''}"
+            return counted(minutes // size, unit)
     return f"{minutes} min"
 
 
@@ -48,21 +57,32 @@ def with_ping(ping: str, message: str) -> str:
 
 # ── Looking things up ────────────────────────────────────────────────────────
 
-@tool("Search members by part of a name, or list who has a role.",
-      {"name": text("Part of a name"), "role": ROLE}, changes=False)
-async def find_members(ctx: Context, name="", role=None):
+@tool("Search members by part of a name, by role, or by when they joined.",
+      {"name": text("Part of a name"), "role": ROLE,
+       "joined_days": number("Only who joined lately, newest first: 1 for today, 7 for the last week")}, changes=False)
+async def find_members(ctx: Context, name="", role=None, joined_days=None):
     people = ctx.role(role).members if role else ctx.guild.members
     q = name.lower().lstrip("@")
     hits = [m for m in people if any(q in n.lower() for n in (m.name, m.display_name, m.global_name) if n)]
-    lines = [f"{m.display_name} (username {m.name}), top role {m.top_role.name}" for m in hits[:25]]
+    zone = zone_of(ctx.store, ctx.guild.id) or datetime.timezone.utc
+    if joined_days:
+        first = datetime.datetime.now(zone).date() - datetime.timedelta(days=min(max(joined_days, 1), 36500) - 1)
+        hits = sorted((m for m in hits if m.joined_at and m.joined_at.astimezone(zone).date() >= first),
+                      key=lambda m: m.joined_at, reverse=True)
+    lines = [f"{m.display_name} (username {m.name}{', a bot' if m.bot else ''}), "
+             f"joined {day_text(ctx, m.joined_at)}, top role {m.top_role.name}" for m in hits[:25]]
     return f"{len(hits)} found\n" + "\n".join(lines)
 
 
-@tool("List roles from highest to lowest, and the channels.", changes=False)
+@tool("Facts about this server: how many members, its roles from highest to lowest, its channels, who owns it and "
+      "when it was made.", changes=False)
 async def server_info(ctx: Context):
-    roles = [r.name for r in sorted(ctx.guild.roles, reverse=True) if not r.is_default()]
-    visible = [c for c in ctx.guild.channels if c.permissions_for(ctx.author).view_channel]
-    return (f"Members: {ctx.guild.member_count}\nRoles, high to low: {', '.join(roles)[:2500]}\n"
+    g = ctx.guild
+    roles = [r.name for r in sorted(g.roles, reverse=True) if not r.is_default()]
+    visible = [c for c in g.channels if c.permissions_for(ctx.author).view_channel]
+    return (f"Members: {g.member_count}, {sum(m.bot for m in g.members)} of them bots\n"
+            f"Owner: {g.owner.name if g.owner else 'unknown'}\nMade: {day_text(ctx, g.created_at)}\n"
+            f"Roles, high to low: {', '.join(roles)[:2500]}\n"
             f"Channels: {', '.join(f'{c.name} ({c.type})' for c in visible)[:2500]}")
 
 
@@ -73,12 +93,13 @@ async def member_info(ctx: Context, member):
     warns = ctx.store.warnings(ctx.guild.id, m.id)
     return (f"{m.display_name} (username {m.name}, id {m.id})\n"
             f"Roles: {', '.join(r.name for r in m.roles[1:]) or 'none'}\n"
-            f"Joined: {f'{m.joined_at:%Y-%m-%d}' if m.joined_at else 'unknown'}\nAccount made: {m.created_at:%Y-%m-%d}\n"
-            f"Muted until: {m.timed_out_until if m.is_timed_out() else 'not muted'}\n"
+            f"Joined: {day_text(ctx, m.joined_at)}\nAccount made: {day_text(ctx, m.created_at)}\n"
+            f"Muted until: {discord.utils.format_dt(m.timed_out_until) if m.is_timed_out() else 'not muted'}\n"
             f"Warnings: {len(warns)} {[w['reason'] for w in warns[-5:]]}")
 
 
-@tool("Show the last things Yahoo did in this server.", perms=["view_audit_log"], changes=False)
+@tool("Show the last things Yahoo did in this server. Look here every time they ask, because the chat only shows "
+      "a part of it.", perms=["view_audit_log"], changes=False)
 async def recent_actions(ctx: Context):
     rows = ctx.store.recent_actions(ctx.guild.id, 15)
     return "\n".join(f"<t:{r['at']}:R> {r['summary']}" for r in rows) or "nothing yet"
@@ -209,8 +230,8 @@ async def warn_member(ctx: Context, member, reason):
     return f"warned {safe(m.name)} (warning #{total}){note}"
 
 
-def warning_steps(ctx: Context) -> dict[int, int]:
-    saved = ctx.store.get(ctx.guild.id, "warning_steps")
+def warning_steps(guild, store) -> dict[int, int]:
+    saved = store.get(guild.id, "warning_steps")
     return {int(k): v for k, v in saved.items()} if saved else config.WARNING_STEPS
 
 
@@ -218,7 +239,7 @@ def warning_mute(ctx: Context, total: int) -> int | None:
     """Minutes to mute for this many warnings. Past the last step, every new warning repeats it."""
     if not ctx.store.get(ctx.guild.id, "automod", {}).get("warnings"):
         return None
-    steps = warning_steps(ctx)
+    steps = warning_steps(ctx.guild, ctx.store)
     return steps.get(total) or (steps[max(steps)] if total > max(steps) else None)
 
 
@@ -231,7 +252,21 @@ def steps_text(steps: dict[int, int]) -> str:
 async def clear_warnings(ctx: Context, member):
     m = await ctx.member(member)
     ctx.check_can_act_on(m)
-    return f"cleared {ctx.store.clear_warnings(ctx.guild.id, m.id)} warnings of {safe(m.name)}"
+    gone = ctx.store.warnings(ctx.guild.id, m.id)
+    if not gone:
+        raise ToolError(f"{m.name} has no warnings")
+    ctx.store.clear_warnings(ctx.guild.id, m.id)
+    ctx.undo = ("give_back_warnings", {"member": str(m.id), "saved": json.dumps(gone)})
+    return f"cleared {counted(len(gone), 'warning')} of {safe(m.name)}"
+
+
+@tool("Give a member the warnings back that were cleared.", {"member": MEMBER, "saved": text("The warnings")},
+      required=["member", "saved"], perms=["moderate_members"], hidden=True)
+async def give_back_warnings(ctx: Context, member, saved):
+    m, rows = await ctx.member(member), json.loads(saved)
+    ctx.check_can_act_on(m)
+    ctx.store.give_back_warnings(rows)
+    return f"gave {safe(m.name)} back {counted(len(rows), 'warning')}"
 
 
 @tool("Change a member's nickname (nick, rename). Leave nickname out to reset it.",
@@ -326,7 +361,7 @@ async def delete_messages(ctx: Context, channel, count, from_member=None, contai
     for i in range(0, len(found), 100):
         ctx.touched = True
         await channel.delete_messages(found[i:i + 100], reason=ctx.reason("cleanup"))
-    return f"deleted {len(found)} message{'s' if len(found) > 1 else ''} in {channel.mention}"
+    return f"deleted {counted(len(found), 'message')} in {channel.mention}"
 
 
 @tool("Pin a message, or unpin it.", {"message": MESSAGE, "unpin": flag("True to unpin")},
@@ -382,6 +417,12 @@ def let_in(channel, perm: str) -> list[discord.Role]:
     return roles
 
 
+def except_text(category) -> str:
+    """Channels in a category that don't follow its permissions."""
+    separate = sum(not c.permissions_synced for c in getattr(category, "channels", []))
+    return f", except {separate} channel{'s with their' if separate > 1 else ' with its'} own permissions" if separate else ""
+
+
 def before_lock(ctx: Context, channel) -> dict:
     """The old permissions by role ID, saved by lock_channel. Empty if someone unlocked it by hand since."""
     saved = ctx.store.get(ctx.guild.id, f"unlock:{channel.id}", {})
@@ -406,7 +447,7 @@ async def lock_channel(ctx: Context, channel, minutes=None):
     if not getattr(have, main):     # Discord only lets a bot change permissions it has itself
         raise ToolError(f"I can't lock it because I don't have the '{main.replace('_', ' ')}' permission there")
     perms = [perm for perm in lock_perms(channel) if getattr(have, perm)]
-    separate = sum(not c.permissions_synced for c in getattr(channel, "channels", []))      # in a category
+    apart = except_text(channel)        # before anything changes
 
     rules, saved = channel.overwrites, before_lock(ctx, channel)
     changes = {everyone: dict.fromkeys(perms, False)}
@@ -435,9 +476,7 @@ async def lock_channel(ctx: Context, channel, minutes=None):
     ctx.undo = ("unlock_channel", {"channel": str(channel.id)})
     ctx.later(f"lock:{channel.id}", minutes, *ctx.undo)
     note = f", but couldn't stop {safe(', '.join(missed))}" if missed else ""
-    if separate:
-        note += f", except {separate} channel{'s with their' if separate > 1 else ' with its'} own permissions"
-    return f"locked {channel.mention}{for_text(minutes)}{note}"
+    return f"locked {channel.mention}{for_text(minutes)}{note}{apart}"
 
 
 @tool("Unlock (open) a locked channel.", perms=["manage_channels", "manage_roles"], in_channel=True)
@@ -481,40 +520,140 @@ async def set_slowmode(ctx: Context, channel, seconds, minutes=None):
     return f"set slowmode to {seconds}s in {channel.mention}{for_text(minutes)}" if seconds else f"turned off slowmode in {channel.mention}"
 
 
-@tool("Rename a channel or change its topic.",
-      {"name": text("New name"), "topic": text('New topic, or "none" to clear it')},
+VISIBLE_TO = text('Only if they said who can see it: "staff" (also for private, hidden or secret), "everyone" (public), '
+                  'or names of roles and members separated by commas. "+bob" lets bob in too, "-bob" takes him out')
+MODERATES = ("administrator", "manage_guild", "manage_messages", "moderate_members", "kick_members", "ban_members")
+
+
+def seen_by(channel) -> list | None:
+    """The roles and members a private channel lets in, besides Yahoo. None if everyone can see it."""
+    if channel.permissions_for(channel.guild.default_role).view_channel:
+        return None
+    return [who for who, rule in channel.overwrites.items() if rule.view_channel and who != channel.guild.me
+            and isinstance(who, (discord.Role, discord.Member))]
+
+
+def seen_text(who: list | None) -> str:
+    if who is None:
+        return "everyone can see it"
+    return f"only {', '.join(safe(w.name) for w in who) or 'admins'} can see it"
+
+
+async def audience(ctx: Context, said: str, now: list | None) -> list | None:
+    """Who should see it, from words like "staff, Helper, bob". `now` is who can already. None is everyone."""
+    names = [n.strip() for n in said.split(",") if n.strip()]
+    found = []
+    if all(n[0] in "+-" for n in names):
+        if now is None:
+            raise ToolError("everyone can see that channel already. Ask who should be the only ones to see it")
+        found = list(now)
+    for name in names:
+        out, name = name[0] == "-", name.lstrip("+- ")
+        word = name.lower().lstrip("@")
+        if word in ("everyone", "everybody", "public"):
+            return None
+        if word in ("staff", "private"):
+            trusted = ctx.store.get(ctx.guild.id, "trusted_roles", [])
+            these = [r for r in ctx.guild.roles if not (r.is_default() or r.managed) and (
+                r.id in trusted or r.name.lower() == "staff" or any(getattr(r.permissions, p) for p in MODERATES))]
+        else:       # admins always see everything, so they need no rule
+            these = [] if word in ("admin", "admins", "nobody") else [await ctx.role_or_member(name)]
+        found = [w for w in found if w not in these] + ([] if out else these)
+    asker = ctx.author
+    if not asker.guild_permissions.administrator and not any(w in found for w in (asker, *asker.roles)):
+        found.append(asker)
+    return found
+
+
+async def show_to(ctx: Context, channel, who: list | None):
+    me, everyone = ctx.guild.me, ctx.guild.default_role
+    if who is None:
+        want = {everyone: None if everyone.permissions.view_channel else True}
+    else:
+        want = {} if me.guild_permissions.administrator else {me: True}
+        want.update(dict.fromkeys(who, True))
+        for other, rule in channel.overwrites.items():
+            bot = other.is_bot_managed() if isinstance(other, discord.Role) else getattr(other, "bot", True)
+            if rule.view_channel and other not in want and other != everyone and not bot:
+                want[other] = None
+        want[everyone] = False      # last, so nobody who should see it is shut out on the way
+    for target, seen in want.items():
+        rule = channel.overwrites_for(target)
+        if rule.view_channel is not seen:
+            rule.update(view_channel=seen)
+            await channel.set_permissions(target, overwrite=None if rule.is_empty() else rule,
+                                          reason=ctx.reason("who can see the channel"))
+
+
+@tool("Rename a channel, change its topic or who can see it.",
+      {"name": text("New name"), "topic": text('New topic, or "none" to clear it'), "visible_to": VISIBLE_TO},
       perms=["manage_channels"], in_channel=True)
-async def edit_channel(ctx: Context, channel, name=None, topic=None):
-    changes, old = {}, channel.name
+async def edit_channel(ctx: Context, channel, name=None, topic=None, visible_to=None):
+    changes, old, before, who = {}, channel.name, None, None
     if name:
         changes["name"] = name[:100]
     if topic:
         if not isinstance(channel, (discord.TextChannel, discord.ForumChannel)):
             raise ToolError("that kind of channel has no topic")
         changes["topic"] = "" if topic.lower() == "none" else topic[:1024]
-    if not changes:
-        raise ToolError("what should change, the name or the topic?")
-    ctx.undo = ("edit_channel", {"channel": str(channel.id), "name": old if name else None,
-                                 "topic": (channel.topic or "none") if topic else None})
-    await channel.edit(**changes, reason=ctx.reason("edit channel"))
-    parts = [f"renamed #{safe(old)} to {channel.mention}"] if name else []
+    if not (changes or visible_to):
+        raise ToolError("what should change: the name, the topic or who can see it?")
+    if visible_to:
+        if isinstance(channel, discord.Thread):
+            raise ToolError("that's a thread, and whoever can see its channel can see it")
+        ctx.check_perms(["manage_roles"], channel)
+        before = seen_by(channel)
+        who = await audience(ctx, visible_to, before)
+        if (who is None) == (before is None) and set(who or []) == set(before or []):
+            raise ToolError(f"that's how it is already: {seen_text(who)}")
+        if who is None and not ctx.undoing:
+            await ctx.confirm(f"let everyone see {channel.mention} and what was written in it?")
+    ctx.undo = ("edit_channel", {
+        "channel": str(channel.id), "name": old if name else None, "topic": (channel.topic or "none") if topic else None,
+        "visible_to": None if not visible_to else "everyone" if before is None else
+        ",".join(str(w.id) for w in before) or "admins"})
+    parts, apart = [], except_text(channel)     # before anything changes
+    if changes:
+        changed = await channel.edit(**changes, reason=ctx.reason("edit channel"))
+    if name:
+        channel.name = changed.name     # Discord's own notice comes a moment later, and the log needs it now
+        parts.append(f"renamed #{safe(old)} to {channel.mention}")
     if topic:
         parts.append(f"changed the topic of {channel.mention}")
+    if visible_to:
+        await show_to(ctx, channel, who)
+        parts.append(f"made {channel.mention} {'public' if who is None else 'private'}, {seen_text(who)}{apart}")
     return " and ".join(parts)
 
 
 @tool("Create a text or voice channel.",
       {"name": text("Channel name"), "kind": choice("Type, default text", "text", "voice"),
-       "category": text("Category to put it in")},
+       "category": text("Category to put it in"), "visible_to": VISIBLE_TO},
       required=["name"], perms=["manage_channels"])
-async def create_channel(ctx: Context, name, kind="text", category=None):
+async def create_channel(ctx: Context, name, kind="text", category=None, visible_to=None):
     parent = await ctx.channel(category, only=discord.CategoryChannel) if category else None
     if parent and not isinstance(parent, discord.CategoryChannel):
         raise ToolError(f"{parent.name} isn't a category")
+    def plain(said):
+        return said.lower().replace(" ", "-")
+    # One AI made a second #news when it should have hidden the first
+    if any(plain(c.name) == plain(name) and ctx.sees(c) and (not parent or c.category == parent) for c in (
+            ctx.guild.voice_channels if kind == "voice" else ctx.guild.text_channels)):
+        raise ToolError(f"there already is a channel called {name}. Use edit_channel if they mean that one. "
+                        "If they want a second one, it needs another name")
+    more, note = {}, ""
+    if visible_to:
+        who = await audience(ctx, ",".join(n.strip().lstrip("+") for n in visible_to.split(",")), None)
+        note, me = f", {seen_text(who)}", ctx.guild.me
+        if who is None:
+            seen = {ctx.guild.default_role: True} if parent and seen_by(parent) is not None else {}
+        else:
+            seen = {ctx.guild.default_role: False, me: True, **dict.fromkeys(who, True)}
+        more = {"overwrites": {w: discord.PermissionOverwrite(view_channel=s) for w, s in seen.items()}} if seen else {}
     make = ctx.guild.create_voice_channel if kind == "voice" else ctx.guild.create_text_channel
-    made = await make(name[:100], category=parent, reason=ctx.reason("create channel"))
+    made = await make(name[:100], category=parent, reason=ctx.reason("create channel"), **more)
     ctx.undo = ("delete_channel", {"name": str(made.id)})
-    return f"created {made.mention}"
+    return f"created {made.mention}{note}"
 
 
 @tool("Delete a whole channel forever.", {"name": text("Exact channel name")}, required=["name"],
@@ -536,9 +675,9 @@ async def check_grantable(ctx: Context, role: discord.Role, member: discord.Memb
     if role.managed:
         raise ToolError(f"{role.name} belongs to a bot or integration, it can't be given out")
     ctx.check_can_manage(role)
-    risky = [p.replace("_", " ") for p in RISKY_PERMISSIONS if getattr(role.permissions, p)]
-    if risky:
-        await ctx.confirm(f"give **{safe(member.name)}** the **{safe(role.name)}** role? it can: {', '.join(risky)}")
+    if risky(role):
+        await ctx.confirm(f"give **{safe(member.name)}** the **{safe(role.name)}** role? "
+                          f"it can: {', '.join(risky(role))}")
 
 
 @tool("Give a role to a member (add it).", {"member": MEMBER, "role": ROLE, "minutes": time_limit("it's taken away")}, required=["member", "role"],
@@ -611,17 +750,23 @@ def reordered(roles: list, role, direction: str, steps: int = 1, other=None) -> 
     return rest[:at] + [role] + rest[at:]
 
 
-def new_positions(order: list, limit: int) -> dict:
-    """The positions that put roles in this order, lowest first, all below `limit`. Servers can have gaps,
-    and roles that share a position: there the one with the lower ID counts as higher."""
+def new_positions(order: list, above: list) -> dict:
+    """The positions that put roles in this order, lowest first, all below the roles in `above`. Servers can have gaps,
+    and roles that share a position: there the one with the lower ID counts as higher. In a new server they all share
+    the lowest one. Then the roles above go up to make room, which Discord allows if they stay in order."""
     for slots in (sorted(r.position for r in order), [1] * len(order)):     # the ones in use, or else from the bottom up
         places, at, below = {}, 0, None
         for r, slot in zip(order, slots):
             at = max(slot, at if below and r.id < below.id else at + 1)
             places[r], below = at, r
-        if at < limit:
-            return {r: at for r, at in places.items() if at != r.position}
-    raise ToolError("there's no free spot there. Drag the role in Server Settings > Roles instead")
+        if at < above[0].position:
+            break
+    for r in above:
+        if r.position > at:
+            break
+        at += 1
+        places[r] = at
+    return {r: at for r, at in places.items() if at != r.position}
 
 
 @tool("Move a role in the server's role list: up or down by some steps, or right above/below another role.",
@@ -645,11 +790,18 @@ async def move_role(ctx: Context, role, direction, steps=1, other_role=None):
     limits = [ctx.guild.me.top_role]
     if ctx.author.id != ctx.guild.owner_id:
         limits.append(ctx.author.top_role)
-    movable = [x for x in sorted(ctx.guild.roles) if not x.is_default() and x < min(limits)]
+    everyone, *roles = sorted(ctx.guild.roles)
+    movable, above = [x for x in roles if x < min(limits)], [x for x in roles if x >= min(limits)]
     order = reordered(movable, r, direction, steps, other)
     if order == movable:
         raise ToolError(f"{r.name} is already as far {direction} as it can go")
-    await ctx.guild.edit_role_positions(new_positions(order, min(limits).position), reason=ctx.reason("move role"))
+    places = new_positions(order, above)
+    try:
+        await ctx.guild.edit_role_positions(places, reason=ctx.reason("move role"))
+    except discord.Forbidden:
+        if places.keys() & set(above):
+            raise ToolError("there's no free spot there. Drag the role in Server Settings > Roles instead")
+        raise
     was = movable.index(r)
     ctx.undo = ("move_role", {"role": str(r.id), "direction": "above" if was else "below",
                               "other_role": str(movable[was - 1 if was else 1].id)})
@@ -711,7 +863,7 @@ async def delete_role(ctx: Context, role):
     if r.managed:
         raise ToolError(f"{r.name} belongs to a bot or integration, it can't be deleted")
     ctx.check_can_manage(r)
-    await ctx.confirm(f"delete the **{safe(r.name)}** role? {len(r.members)} members have it. can't be undone")
+    await ctx.confirm(f"delete the **{safe(r.name)}** role? it has {counted(len(r.members), 'member')}. can't be undone")
     await r.delete(reason=ctx.reason("delete role"))
     return f"deleted the {safe(r.name)} role"
 
@@ -733,11 +885,12 @@ async def undo_last(ctx: Context):
             if not action["undo"]:
                 results.append(f"can't be undone: {action['summary']}")
                 continue
-            # Goes through every normal check, as the person asking.
-            result = await ctx.runner.call(*json.loads(action["undo"]))
-            if not result.startswith("ERROR"):
+            calls = json.loads(action["undo"])
+            # These go through every normal check, as the person asking.
+            out = [await ctx.runner.call(*call) for call in ([calls] if isinstance(calls[0], str) else calls)]
+            if not any(result.startswith("ERROR") for result in out):
                 ctx.store.mark_undone(action["id"])
-            results.append(result)
+            results += out
     finally:
         ctx.undoing = False
     return "\n".join(results)
@@ -745,24 +898,39 @@ async def undo_last(ctx: Context):
 
 # ── Yahoo's own settings ─────────────────────────────────────────────────────
 
+def settings(guild: discord.Guild, store, called=lambda thing: thing.name) -> dict[str, str]:
+    """`called` turns a role or channel into text."""
+    def roles(key):
+        return ", ".join(called(r) for r in map(guild.get_role, store.get(guild.id, key, [])) if r) or "none"
+    def channels(key):
+        found = map(guild.get_channel_or_thread, store.get(guild.id, key, []))
+        return ", ".join(called(c) for c in found if c) or "none"
+    log_channel = guild.get_channel(store.get(guild.id, "log_channel") or 0)
+    welcome_in = guild.get_channel((store.get(guild.id, "welcome") or {}).get("channel", 0))
+    on = store.get(guild.id, "automod", {})
+    return {"Log channel": called(log_channel) if log_channel else "none",
+            "Trusted mod roles": roles("trusted_roles"),
+            "Welcome messages": f"in {called(welcome_in)}" if welcome_in else "off",
+            "Automatic moderation": ", ".join(name for key, name in RULES.items() if on.get(key)) or "off",
+            "Ranks, lowest first": roles("rank_ladder"),
+            "Replies to everything in": channels("always_on"),
+            "Roles for new members": roles("auto_roles"),
+            "Timezone": store.get(guild.id, "timezone") or "not set",
+            "Not checked by automatic moderation": channels("automod_ignored"),
+            "Warning steps": steps_text(warning_steps(guild, store))}
+
+
 @tool("Show Yahoo's settings for this server.", changes=False)
 async def show_settings(ctx: Context):
-    def roles(key):
-        found = map(ctx.guild.get_role, ctx.store.get(ctx.guild.id, key, []))
-        return ", ".join(r.name for r in found if r) or "none"
-    def channels(key):
-        found = map(ctx.guild.get_channel_or_thread, ctx.store.get(ctx.guild.id, key, []))
-        return ", ".join(c.name for c in found if c) or "none"
-    log_channel = ctx.guild.get_channel(ctx.store.get(ctx.guild.id, "log_channel") or 0)
-    welcome_in = ctx.guild.get_channel((ctx.store.get(ctx.guild.id, "welcome") or {}).get("channel", 0))
-    on = ctx.store.get(ctx.guild.id, "automod", {})
-    return (f"Trusted mod roles: {roles('trusted_roles')}\nRank ladder, lowest first: {roles('rank_ladder')}\n"
-            f"Log channel: {log_channel.name if log_channel else 'none'}\n"
-            f"Replies to everything in: {channels('always_on')}\n"
-            f"Welcome messages: {f'in {welcome_in.name}' if welcome_in else 'off'}\n"
-            f"Roles for new members: {roles('auto_roles')}\nTimezone: {ctx.store.get(ctx.guild.id, 'timezone', 'not set')}\n"
-            f"Automatic moderation: {', '.join(name for key, name in RULES.items() if on.get(key)) or 'off'}\n"
-            f"Not checked by it: {channels('automod_ignored')}\nWarning steps: {steps_text(warning_steps(ctx))}")
+    return "\n".join(f"{name}: {value}" for name, value in settings(ctx.guild, ctx.store).items())
+
+
+def switch(ctx: Context, key: str, thing, on: bool, tool: str, opposite: dict):
+    """Puts a role or channel on a saved list, or takes it off."""
+    old = ctx.store.get(ctx.guild.id, key, [])
+    if (thing.id in old) != on:
+        ctx.undo = (tool, opposite)
+    ctx.store.set(ctx.guild.id, key, [i for i in old if i != thing.id] + ([thing.id] if on else []))
 
 
 def check_runs_server(ctx: Context):
@@ -778,9 +946,10 @@ def check_runs_server(ctx: Context):
 async def set_automod(ctx: Context, rule, on):
     check_runs_server(ctx)
     chosen = list(RULES) if rule == "all" else [rule]
-    ctx.undo = None
-    ctx.store.set(ctx.guild.id, "automod",
-                  {**ctx.store.get(ctx.guild.id, "automod", {}), **{r: on for r in chosen}})
+    old = ctx.store.get(ctx.guild.id, "automod", {})
+    changed = [r for r in chosen if bool(old.get(r)) != on]
+    ctx.undo = [("set_automod", {"rule": r, "on": not on}) for r in (["all"] if changed == list(RULES) else changed)]
+    ctx.store.set(ctx.guild.id, "automod", {**old, **{r: on for r in chosen}})
     return f"turned {'on' if on else 'off'} {', '.join(RULES[r] for r in chosen)}"
 
 
@@ -788,8 +957,7 @@ async def set_automod(ctx: Context, rule, on):
       {"ignored": flag("True to leave the channel alone")}, required=["ignored"], in_channel=True, owner_only=True)
 async def ignore_channel(ctx: Context, channel, ignored):
     check_runs_server(ctx)
-    ids = [i for i in ctx.store.get(ctx.guild.id, "automod_ignored", []) if i != channel.id]
-    ctx.store.set(ctx.guild.id, "automod_ignored", ids + [channel.id] if ignored else ids)
+    switch(ctx, "automod_ignored", channel, ignored, "ignore_channel", {"channel": str(channel.id), "ignored": not ignored})
     return f"automatic moderation {'leaves' if ignored else 'checks'} {channel.mention}{' alone' if ignored else ' again'}"
 
 
@@ -800,14 +968,19 @@ async def set_warning_step(ctx: Context, warnings, mute_minutes):
     check_runs_server(ctx)
     if not 1 <= warnings <= 50 or not 0 <= mute_minutes <= 28 * 1440:
         raise ToolError("use 1 to 50 warnings and a mute of up to 28 days")
-    steps = dict(warning_steps(ctx))
-    steps.pop(warnings, None)
+    old, rules = warning_steps(ctx.guild, ctx.store), ctx.store.get(ctx.guild.id, "automod", {})
+    # A later warning shouldn't be milder than this one
+    steps = {n: m for n, m in old.items() if n < warnings or n > warnings and m >= mute_minutes}
     if mute_minutes:
         steps[warnings] = mute_minutes
     if not steps:
         raise ToolError("that's the last step. Turn off the warnings rule instead")
+    ctx.undo = [("set_warning_step", {"warnings": n, "mute_minutes": old.get(n, 0)})
+                for n in sorted({warnings, *old}, reverse=True) if old.get(n) != steps.get(n)]
+    if not rules.get("warnings"):
+        ctx.undo.append(("set_automod", {"rule": "warnings", "on": False}))
     ctx.store.set(ctx.guild.id, "warning_steps", steps)
-    ctx.store.set(ctx.guild.id, "automod", {**ctx.store.get(ctx.guild.id, "automod", {}), "warnings": True})
+    ctx.store.set(ctx.guild.id, "automod", {**rules, "warnings": True})
     return f"set the warning steps: {steps_text(steps)}"
 
 
@@ -828,23 +1001,24 @@ async def pause_invites(ctx: Context, on, minutes=60):
       {"role": ROLE, "trusted": flag("True to trust, false to stop")}, required=["role", "trusted"], owner_only=True)
 async def trust_role(ctx: Context, role, trusted):
     r = ctx.role(role)
-    ids = [i for i in ctx.store.get(ctx.guild.id, "trusted_roles", []) if i != r.id]
     if trusted:
-        await ctx.confirm(f"let everyone with **{safe(r.name)}** ({len(r.members)} people) give me commands? "
+        await ctx.confirm(f"let everyone with **{safe(r.name)}** ({counted(len(r.members), 'member')}) give me commands? "
                           "they still need the matching Discord permissions")
-        ids.append(r.id)
-    ctx.store.set(ctx.guild.id, "trusted_roles", ids)
+    switch(ctx, "trusted_roles", r, trusted, "trust_role", {"role": str(r.id), "trusted": not trusted})
     return f"{'now taking' if trusted else 'no longer taking'} commands from {safe(r.name)}"
 
 
 @tool("Set the rank ladder used to promote and demote people.",
-      {"roles": text("Role names separated by commas, lowest rank first")}, required=["roles"], owner_only=True)
+      {"roles": text("Role names separated by commas, lowest rank first. Just none to remove the ranks")},
+      required=["roles"], owner_only=True)
 async def set_rank_ladder(ctx: Context, roles):
-    ladder = [ctx.role(name) for name in roles.split(",") if name.strip()]
-    if len(set(ladder)) < len(ladder) or not ladder:
+    ladder = [] if roles.strip().lower() == "none" else [ctx.role(name) for name in roles.split(",") if name.strip()]
+    if len(set(ladder)) < len(ladder) or not (ladder or roles.strip().lower() == "none"):
         raise ToolError("list each rank once, lowest first")
+    old = [str(i) for i in ctx.store.get(ctx.guild.id, "rank_ladder", []) if ctx.guild.get_role(i)]
+    ctx.undo = ("set_rank_ladder", {"roles": ",".join(old) or "none"})
     ctx.store.set(ctx.guild.id, "rank_ladder", [r.id for r in ladder])
-    return "set the ranks to " + " < ".join(safe(r.name) for r in ladder)
+    return "set the ranks to " + " < ".join(safe(r.name) for r in ladder) if ladder else "removed the ranks"
 
 
 def check_stays(channel):
@@ -857,7 +1031,10 @@ def check_stays(channel):
 async def set_log_channel(ctx: Context, channel, on=True):
     if on:
         check_stays(channel)
-    ctx.store.set(ctx.guild.id, "log_channel", channel.id if on else None)
+    old, new = ctx.store.get(ctx.guild.id, "log_channel"), channel.id if on else None
+    if old != new:
+        ctx.undo = ("set_log_channel", {"channel": str(old)} if old else {"on": False})
+    ctx.store.set(ctx.guild.id, "log_channel", new)
     return f"logging to {channel.mention}" if on else "turned off the log channel"
 
 
@@ -865,8 +1042,7 @@ async def set_log_channel(ctx: Context, channel, on=True):
       {"on": flag("True or false")}, required=["on"], in_channel=True, owner_only=True)
 async def set_always_on(ctx: Context, channel, on):
     check_writable(channel)
-    ids = [i for i in ctx.store.get(ctx.guild.id, "always_on", []) if i != channel.id]
-    ctx.store.set(ctx.guild.id, "always_on", ids + [channel.id] if on else ids)
+    switch(ctx, "always_on", channel, on, "set_always_on", {"channel": str(channel.id), "on": not on})
     return f"{'replying to everything' if on else 'only replying when called'} in {channel.mention}"
 
 

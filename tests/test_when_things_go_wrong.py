@@ -200,7 +200,7 @@ async def test_text_in_a_receipt_cannot_fake_another_one(world):
 async def test_a_deleted_question_counts_as_no_answer(world):
     world.answer = None
     world.fail["PATCH /channels"] = http_error(404, 10008)
-    assert "nobody confirmed" in await do(world, "kick_member", member="bob")
+    assert "nobody confirmed" in await world.says(OWNER, "yahoo kick bob", [("kick_member", {"member": "bob"})])
 
 
 async def test_a_warning_never_shortens_a_mute(world):

@@ -7,6 +7,7 @@ import json
 
 import discord
 import pytest
+from discord.webhook.async_ import AsyncWebhookAdapter
 
 from yahoo import config, toolkit
 from yahoo.ai import Brain, Call, Step
@@ -99,6 +100,13 @@ def message(mid, uid, content, cid=GENERAL, reply_to=None, pinned=False):
     return data
 
 
+def parts_of(components):
+    """Every part of a card, also the ones inside others."""
+    for part in components:
+        yield part
+        yield from parts_of(part.get("components", []))
+
+
 class ScriptedBrain(Brain):
     """Plays back AI turns: a list of tool calls, or a string to say."""
 
@@ -126,7 +134,7 @@ class ScriptedBrain(Brain):
 
 class World:
     def __init__(self, tmp_path):
-        self.requests, self.past, self.answer, self.asked = [], [], True, []
+        self.requests, self.past, self.answer, self.asked, self.told = [], [], True, [], []
         self.fail = {}
         self.stored, self.entrants = {}, []      # messages by ID, and who reacted with 🎉
         self.shown = {}                          # display names of banned people
@@ -201,10 +209,8 @@ class World:
         if path == "/users/@me/channels":
             return {"id": "900000000000000000", "type": 1, "recipients": [user(int(body["recipient_id"]), "x")]}
         if route.method in ("POST", "PATCH") and "/messages" in path and "bulk" not in path:
-            made = message(now_id(bump=len(self.stored)), BOT, (body or {}).get("content") or "")
-            made["embeds"] = (body or {}).get("embeds") or []
-            self.stored[made["id"]] = made
-            return made
+            return self.keep(message(now_id(bump=len(self.stored)), BOT, (body or {}).get("content") or "",
+                                     cid=int(path.split("/")[2])), body or {})
         if route.method == "PATCH" and "/members/" in path:
             return member(int(path.rsplit("/", 1)[1]))
         if route.method == "POST" and path.endswith("/roles"):
@@ -241,19 +247,86 @@ class World:
         self.guild._add_thread(new)
         return new
 
+    async def hears(self, uid, content, reply_to=None, **extra):
+        """Someone writes in #general."""
+        await self.bot.on_message(discord.Message(
+            state=self.bot._connection, channel=self.guild.get_channel(GENERAL),
+            data={**message(now_id(bump=5), uid, content, reply_to=reply_to), **extra}))
+
     async def says(self, uid, content, *script, reply_to=None, **extra):
         """Someone writes in #general while the AI follows `script`. Returns Yahoo's answer."""
         self.requests.clear()
         self.brain.script[:] = script
-        ch = self.guild.get_channel(GENERAL)
-        msg = discord.Message(state=self.bot._connection, channel=ch,
-                              data={**message(now_id(bump=5), uid, content, reply_to=reply_to), **extra})
-        await self.bot.on_message(msg)
+        await self.hears(uid, content, reply_to, **extra)
         sent = [b["content"] for m, p, b, _ in self.requests if m == "POST" and p == f"/channels/{GENERAL}/messages"]
         return sent[-1] if sent else None
 
     def did(self, method, bit):
         return [r for r in self.requests if r[0] == method and bit in r[1]]
+
+    # Cards with buttons and menus
+    def keep(self, made, body):
+        """Saves a message of Yahoo's. Like Discord, gives every part of a card an ID."""
+        made.update(embeds=body.get("embeds") or [], components=body.get("components") or [],
+                    flags=body.get("flags") or 0)
+        parts = list(parts_of(made["components"]))
+        taken = {p.get("id") for p in parts}
+        free = (n for n in range(1, 99) if n not in taken)
+        for part in parts:
+            part.setdefault("id", next(free))
+        self.stored[made["id"]] = made
+        return made
+
+    def cards(self, cid=GENERAL):
+        """The cards in a channel as they are now, oldest first."""
+        return [m for m in self.stored.values() if m["components"] and m["channel_id"] == str(cid)]
+
+    def text_of(self, card):
+        return "\n".join(p["content"] for p in parts_of(card["components"]) if p["type"] == 10)
+
+    def buttons_of(self, card):
+        """The buttons that can be pressed."""
+        return [p["label"] for p in parts_of(card["components"])
+                if p["type"] == 2 and "custom_id" in p and not p.get("disabled")]
+
+    async def press(self, uid, card, start, *picked):
+        """Someone presses a button, or picks things in a menu. Its ID begins with `start`.
+        Returns what Yahoo tells only them."""
+        self.requests.clear()
+        self.told.clear()
+        part = next(p for p in parts_of(card["components"]) if p.get("custom_id", "").startswith(start))
+        where, who = self.guild.get_channel(int(card["channel_id"])), self.guild.get_member(uid)
+        data = {"custom_id": part["custom_id"], "component_type": part["type"]}
+        if part["type"] != 2:
+            data["values"] = [str(p) for p in picked]
+        if part["type"] == 6:
+            data["resolved"] = {"roles": {str(r): role("x", r, 1, P.none()) for r in picked}}
+        if part["type"] == 8:
+            data["resolved"] = {"channels": {str(c): {**channel(c, "x", 1), "permissions": "0"} for c in picked}}
+        self.bot._connection.parse_interaction_create({
+            "id": str(now_id()), "application_id": str(BOT), "type": 3, "token": card["id"], "version": 1,
+            "guild_id": str(GUILD), "channel": channel(where.id, where.name, 0), "message": json.loads(json.dumps(card)),
+            "member": {**member(uid), "permissions": str(where.permissions_for(who).value)},
+            "attachment_size_limit": 10**7, "data": data})
+        while running := list(self.bot._connection._view_store._ViewStore__tasks):
+            await asyncio.gather(*running)
+        return "\n".join(self.told)
+
+    async def answer_press(self, route, *, payload=None, multipart=None, **_):
+        path = route.url.split("/v10", 1)[-1].split("?")[0]
+        if multipart:
+            payload = json.loads(next(p["value"] for p in multipart if p["name"] == "payload_json"))
+        if path.startswith("/interactions/"):
+            self.told += [payload["data"]["content"]] if (payload.get("data") or {}).get("content") else []
+            return {"interaction": {"id": "1", "type": 3}}
+        if route.method == "POST":
+            assert payload["flags"] & 64, "everyone can see it"
+            self.told.append(payload["content"])
+            return message(now_id(), BOT, payload["content"])
+        card = self.stored[path.split("/")[3]]      # the token of the press is the ID of the card
+        if route.method == "PATCH":
+            self.keep(card, {"flags": card["flags"], **payload})
+        return json.loads(json.dumps(card))
 
     @property
     def results(self):
@@ -269,10 +342,14 @@ async def world(tmp_path, monkeypatch):
         def __init__(self, user_id):
             super().__init__(user_id)
             w.asked.append(user_id)
-            self.answer = w.answer
             if w.answer is not None:
-                self.stop()
+                self.pressed = True
+                self.settle(w.answer)
 
+    async def answer_press(_adapter, *args, **kw):
+        return await w.answer_press(*args, **kw)
+
+    monkeypatch.setattr(AsyncWebhookAdapter, "request", answer_press)
     monkeypatch.setattr(toolkit, "ConfirmView", AutoView)
     monkeypatch.setattr(config, "CONFIRM_SECONDS", 0.05)
     yield w

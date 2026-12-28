@@ -97,7 +97,7 @@ async def test_mods_without_manage_server_cant_set_these(world):
 
 async def test_remind_me(world):
     out = await do(world, "schedule_message", message="drink water", who="me", minutes=10)
-    assert "scheduled #1" in out
+    assert out.startswith("scheduled #1") and out.endswith(": drink water")
     await world.bot.run_timers()
     assert len(posts(world)) == 1                       # only the answer so far
     await time_passes(world)
@@ -137,7 +137,7 @@ async def test_repeating_list_and_cancel(world):
         assert posts(world)[0]["content"] == "standup"
     listed = await do(world, "list_scheduled")
     assert "#1" in listed and "daily" in listed and "standup" in listed
-    await do(world, "cancel_scheduled", number=1)
+    assert await do(world, "cancel_scheduled", number=1) == "cancelled #1, standup"
     await time_passes(world)
     assert not posts(world)
     assert "nothing scheduled" in await do(world, "list_scheduled")
@@ -225,7 +225,7 @@ async def test_end_giveaway_early_and_cancel(world):
 async def test_nobody_joined_or_card_deleted(world):
     await do(world, "start_giveaway", prize="Nitro", minutes=60)
     await time_passes(world)
-    assert "nobody joined" in posts(world)[0]["content"]
+    assert "nobody joined" in posts(world)[0]["content"] and "hosts can't win" in posts(world)[0]["content"]
     world.store.set(GUILD, "log_channel", NEWS)
     await do(world, "start_giveaway", prize="Nitro", minutes=60)
     world.stored.clear()

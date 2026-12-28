@@ -1,10 +1,15 @@
+import asyncio
+import datetime
+
 import discord
 import pytest
 
-from conftest import (ADMIN, BOB, BOBBY, BOT, GENERAL, GUILD, MOD, NAMES, NEWS, OUTSIDER, OWNER, R,
+from conftest import (BOB, BOBBY, BOT, GENERAL, GUILD, MOD, NEWS, OUTSIDER, OWNER, R,
                       message, now_id)
+from test_extras import do
+from yahoo import config
 from yahoo.actions import reordered
-from yahoo.toolkit import TOOLS, ConfirmView
+from yahoo.toolkit import TOOLS, ConfirmView, yes_or_no
 
 
 async def test_mute_him_from_reply(world):
@@ -63,12 +68,10 @@ async def test_ambiguous_name_asks(world):
 
 
 async def test_ban_needs_confirmation(world):
-    world.answer = False
-    out = await world.says(OWNER, "yahoo ban bob", [("ban_member", {"member": "bob"})], "ok, left him")
-    assert not world.did("PUT", "/bans/") and "✓" not in out
-    world.answer = None
-    await world.says(OWNER, "yahoo ban bob", [("ban_member", {"member": "bob"})], "ok")
-    assert "nobody confirmed" in world.results[0] and not world.did("PUT", "/bans/")
+    for answer, why in ((False, "you said no"), (None, "nobody confirmed in time")):
+        world.answer = answer
+        out = await world.says(OWNER, "yahoo ban bob", [("ban_member", {"member": "bob"})])
+        assert not world.did("PUT", "/bans/") and "✓" not in out and f"✗ not done: {why}" in out
     world.answer = True
     out = await world.says(OWNER, "yahoo ban bob", [("ban_member", {"member": "bob"})], "gone")
     assert world.did("PUT", f"/bans/{BOB}") and "✓ banned bob" in out
@@ -81,6 +84,61 @@ async def test_only_the_asker_can_press_the_button():
     make = lambda uid: type("I", (), {"user": type("U", (), {"id": uid}), "response": Response()})()  # noqa: E731
     assert await view.interaction_check(make(OWNER)) is True
     assert await view.interaction_check(make(BOB)) is False
+
+
+# Typing the answer instead of pressing the button
+
+async def ban_bob(world, *then):
+    """Olivia wants bob banned, and these messages follow while Yahoo waits for her answer."""
+    world.answer = None
+    job = asyncio.create_task(world.says(OWNER, "yahoo ban bob", [("ban_member", {"member": "bob"})], "gone"))
+    while not world.bot.questions:
+        await asyncio.sleep(0)
+    for who, said, *reply_to in then:
+        await world.hears(who, said, *reply_to)
+    out = await job
+    assert not world.bot.questions
+    assert world.did("PATCH", f"/channels/{GENERAL}/messages/")[0][2]["components"] == []     # no more buttons
+    assert bool(world.did("PUT", "/bans/")) == ("✓ banned bob" in out)
+    return out
+
+
+@pytest.mark.parametrize("then", [
+    [(OWNER, "yes")],
+    [(OWNER, "Yahoo, yes do it!")],
+    [(BOB, "what did i do"), (OWNER, "yahoo yes")],
+    [(BOB, "what did i do"), (OWNER, "yep", message(now_id(1), BOT, "ban bob?"))],
+])
+async def test_typed_yes(world, monkeypatch, then):
+    monkeypatch.setattr(config, "CONFIRM_SECONDS", 5)
+    assert "✓ banned bob" in await ban_bob(world, *then)
+
+
+async def test_typed_no(world, monkeypatch):
+    monkeypatch.setattr(config, "CONFIRM_SECONDS", 5)
+    assert "you said no" in await ban_bob(world, (OWNER, "nah"))
+    assert "you said no" in await ban_bob(world, (BOB, "don't!"), (OWNER, "yahoo don't"))
+
+
+@pytest.mark.parametrize("then", [
+    [(BOB, "yahoo yes")],
+    [(MOD, "should he go?"), (OWNER, "yes")],
+    [(OWNER, "he was warned"), (OWNER, "yes")],
+    [(OWNER, "yes", message(now_id(1), MOD, "lunch?"))],
+    [(OWNER, "yes but only for a day")],
+])
+async def test_a_yes_to_someone_else_bans_nobody(world, monkeypatch, then):
+    monkeypatch.setattr(config, "CONFIRM_SECONDS", 0.2)
+    assert "nobody confirmed" in await ban_bob(world, *then)
+
+
+@pytest.mark.parametrize("meaning, ways", [
+    (True, ["yes", "YES!!", "yahoo yes", "yep, do it", "ok", "sure, go ahead", "yes please", "please do it", "I'm sure"]),
+    (False, ["no", "Nah.", "don't", "don’t do it", "yahoo cancel that", "no thanks", "nevermind", "yahoo stop"]),
+    (None, ["", "yahoo", "please", "thanks", "no do it", "yes no", "yes but for a day", "not sure", "yesterday", "nobody"]),
+])
+def test_what_counts_as_yes_or_no(meaning, ways):
+    assert [yes_or_no(said) for said in ways] == [meaning] * len(ways)
 
 
 async def test_outside_id_only_if_typed_by_the_person(world):
@@ -199,12 +257,34 @@ async def test_every_other_action(world, tool, args, method, path):
 @pytest.mark.parametrize("tool,args", [
     ("find_members", {"name": "bo"}), ("find_members", {"role": "Mod"}), ("server_info", {}),
     ("member_info", {"member": "bob"}), ("recent_actions", {}), ("show_settings", {}),
-    ("clear_warnings", {"member": "bob"}), ("set_log_channel", {"channel": "big-news"}),
+    ("set_log_channel", {"channel": "big-news"}),
     ("set_always_on", {"on": True}), ("forget_chat", {}),
 ])
 async def test_info_and_settings(world, tool, args):
     await world.says(OWNER, "yahoo", [(tool, args)], "ok")
     assert not world.results[0].startswith("ERROR"), world.results[0]
+
+
+async def test_who_joined_today(world):
+    """Yahoo couldn't look this up, so an AI made up "nobody new has joined"."""
+    now = discord.utils.utcnow()
+    for m in world.guild.members:
+        m.joined_at = now - datetime.timedelta(days=400)
+    world.guild.get_member(BOBBY).joined_at = now - datetime.timedelta(days=2)
+    world.guild.get_member(BOB).joined_at = now
+    assert (await do(world, "find_members", joined_days=1)).startswith("1 found\nbob (username bob), joined 2")
+    both = await do(world, "find_members", joined_days=3)
+    assert both.startswith("2 found") and both.index("username bob)") < both.index("username bobby")
+    for everyone in (0, 10**9):
+        assert (await do(world, "find_members", joined_days=everyone)).startswith(f"{len(world.guild.members)} found")
+    world.guild.me._user.bot = True
+    assert "username Yahoo, a bot)" in await do(world, "find_members", name="yahoo")
+
+
+async def test_facts_about_the_server(world):
+    world.guild.me._user.bot = True
+    out = await do(world, "server_info")
+    assert f"Members: {world.guild.member_count}, 1 of them bots" in out and "Made: 20" in out, out
 
 
 async def test_pin(world):
@@ -218,6 +298,17 @@ async def test_actions_are_logged_to_channel(world):
     await world.says(OWNER, "yahoo mute bob", [("mute_member", {"member": "bob"})], "ok")
     assert "muted bob" in world.did("POST", f"/channels/{NEWS}/messages")[0][2]["content"]
     assert world.store.recent_actions(GUILD, 5)[0]["summary"] == "muted bob for 10 min"
+
+
+async def test_the_log_names_channels_that_are_gone(world):
+    """Links to a deleted channel all turn into "#unknown"."""
+    world.store.set(GUILD, "log_channel", NEWS)
+    out = await world.says(OWNER, "yahoo call this plans and lock it",
+                           [("edit_channel", {"name": "plans"}), ("lock_channel", {})], "ok")
+    assert f"✓ renamed #general to <#{GENERAL}>" in out
+    logged = [r[2]["content"] for r in world.did("POST", f"/channels/{NEWS}/messages")]
+    assert "renamed #general to #plans\n" in logged[0] and "locked #plans" in logged[1]
+    assert "locked #plans" in world.store.recent_actions(GUILD, 5)[0]["summary"]
 
 
 async def test_action_limit_and_bad_input(world):

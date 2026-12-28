@@ -83,9 +83,20 @@ async def test_the_ai_still_explains_what_went_wrong(world):
     warn = [("warn_member", {"member": "bob", "reason": "spam", "reply": "warned him"})]
     out = await world.says(OWNER, "yahoo warn bob for spam", warn, "his DMs are closed")
     assert out.startswith("his DMs are closed") and "but" in world.results[-1]
+
+
+async def test_a_no_needs_no_ai(world):
+    """One AI answered it with "want me to go ahead?"."""
+    kick = ("kick_member", {"member": "bob", "reply": "bye bob"})
     world.answer = False
-    out = await world.says(OWNER, "yahoo kick bob", [("kick_member", {"member": "bob", "reply": "bye bob"})], "okay, he stays")
-    assert out == "okay, he stays"
+    out = await world.says(OWNER, "yahoo kick bob", [kick], "want me to?")
+    assert out == "okay, left it alone\n-# ✗ not done: you said no"
+    world.answer = None
+    out = await world.says(OWNER, "yahoo kick bob", [kick], "want me to?")
+    assert out == "no answer, so i left it alone\n-# ✗ not done: nobody confirmed in time"
+    assert world.brain.script == ["want me to?"]
+    out = await world.says(OWNER, "yahoo kick bob and mute him", [kick, MUTE], "muted, but he stays")
+    assert out == "muted, but he stays\n-# ✓ muted bob for 10 min\n-# ✗ not done: nobody confirmed in time"
 
 
 async def test_the_ai_has_nothing_to_add(world):
@@ -229,10 +240,10 @@ async def test_a_late_failure_doesnt_stop_the_others(monkeypatch):
 async def test_only_one_of_them_acts(world, monkeypatch):
     """Both want to mute bob, and the slow one's answer must not count any more."""
     mute = ai.Step("", [ai.Call("1", *MUTE)])
-    line = Line(monkeypatch, a=(0.12, mute), b=(0.02, mute))
+    line = Line(monkeypatch, a=(0.6, mute), b=(0.02, mute))
     monkeypatch.setattr(world.bot, "brain", line.brain)
     assert (await world.says(OWNER, "yahoo mute bob for 10 min")).startswith("got him")
-    await asyncio.sleep(0.15)
+    await asyncio.sleep(0.65)
     assert len(world.did("PATCH", f"/members/{BOB}")) == 1 and line.dropped == ["a"]
 
 
