@@ -143,8 +143,21 @@ class Brain:
 
     async def run(self, system: str, messages: list[dict], runner=None) -> str:
         """Returns the AI's final words. `runner` (a ToolRunner) makes tools available."""
-        for p in self.providers:
-            if (runner and not p.commands) or time.monotonic() < self.ready_at.get(p.name, 0):
+        usable = [p for p in self.providers if p.commands or not runner]
+        for attempt in range(3):
+            if attempt:         # all of them failed: wait only if one is back within seconds
+                wait = min((self.ready_at.get(p.name, 0) for p in usable), default=0) - time.monotonic()
+                if not 0 < wait <= config.RETRY_WAIT:
+                    break
+                await asyncio.sleep(wait)
+            reply = await self._first_answer(usable, system, messages, runner)
+            if reply is not None:
+                return reply
+        raise AllProvidersFailed
+
+    async def _first_answer(self, usable, system, messages, runner) -> str | None:
+        for p in usable:
+            if time.monotonic() < self.ready_at.get(p.name, 0):
                 continue
             try:
                 return await self._converse(p, system, messages, runner)
@@ -154,7 +167,7 @@ class Brain:
                 log.warning("%s failed (%s), resting it for %ds", p.name, e or "timed out", wait)
                 if runner and runner.touched:
                     return "lost my train of thought halfway, so check if anything's left to do."
-        raise AllProvidersFailed
+        return None
 
     async def _converse(self, provider, system, messages, runner) -> str:
         chat = self.open_chat(provider, system, messages, runner.schemas if runner else [])

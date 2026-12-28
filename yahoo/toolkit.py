@@ -261,7 +261,10 @@ class Context:
             raise ToolError("that's the server owner, nobody can do that")
         if not self.outranks(member):
             raise ToolError(f"{member.name}'s top role isn't below the asker's")
-        if self.guild.me.top_role <= member.top_role:
+        if self.guild.me.top_role == member.top_role:
+            raise ToolError(f"{member.name} and I share the same top role ({member.top_role.name.strip() or 'no name'}), so "
+                            "moving that role won't help. Give me a separate role that's above it.")
+        if self.guild.me.top_role < member.top_role:
             raise ToolError(f"{member.name}'s top role isn't below mine. Move my role higher in Server Settings > Roles.")
 
     def check_can_manage(self, role: discord.Role):

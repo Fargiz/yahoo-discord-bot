@@ -28,7 +28,8 @@ MAX_STEPS = 8               # AI round trips per command
 MAX_ACTIONS = 10            # server changes per command
 CONFIRM_SECONDS = 60
 PURGE_CONFIRM_ABOVE = 25    # deleting more messages than this asks first
-STEP_TIMEOUT = 25
+STEP_TIMEOUT = 15
+RETRY_WAIT = 10             # longest pause before trying again when every AI is briefly busy
 MAX_WAIT = 30               # longest pause for a rate limit in the middle of a command
 TIMER_CHECK_SECONDS = 15    # how often timed actions are checked
 MAX_TOKENS = 2000           # leaves room for reasoning models to think
@@ -44,10 +45,14 @@ class Provider:
     commands: bool = True   # trusted to run server commands
 
 
+# Fastest first. Each model has its own free limit, so the later ones cover for a busy one.
+GEMINI_MODELS = env("GEMINI_MODEL", "gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-helium").split(",")
+
 # Tried top to bottom; providers without a key are skipped.
 PROVIDERS = [
-    Provider("Gemini", env("GEMINI_API_KEY"), env("GEMINI_MODEL", "gemini-helium"),
-             "https://generativelanguage.googleapis.com/v1beta/openai", vision=True),
+    *(Provider(m.strip(), env("GEMINI_API_KEY"), m.strip(),
+               "https://generativelanguage.googleapis.com/v1beta/openai", vision=True)
+      for m in GEMINI_MODELS if m.strip()),
     Provider("Groq", env("GROQ_API_KEY"), env("GROQ_MODEL", "openai/gpt-oss-120b"),
              "https://api.groq.com/openai/v1"),
     # Picks a random free model, so it may chat but never touches the server.

@@ -246,3 +246,11 @@ async def test_schemas_are_valid():
         s = t.schema["parameters"]
         assert set(s["required"]) <= set(s["properties"]) and len(t.description) > 10
         assert all(p["description"] for p in s["properties"].values())
+
+
+async def test_shared_top_role_is_explained(world):
+    guild = world.bot.get_guild(GUILD)
+    bob = guild.get_member(BOB)
+    bob._roles.add(R["Yahoo"])
+    await world.says(OWNER, "yahoo reset bob's nickname", [("set_nickname", {"member": "bob"})], "nope")
+    assert "share the same top role (Yahoo)" in world.results[0]

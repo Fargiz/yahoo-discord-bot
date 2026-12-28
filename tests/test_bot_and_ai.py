@@ -117,6 +117,20 @@ async def test_fallback_before_but_never_after_an_action(api):
     assert len(r.calls) == 1
 
 
+async def test_busy_ai_is_tried_again(api, monkeypatch):
+    monkeypatch.setattr("yahoo.ai.cooldown_for", lambda status, retry=None: 0.05 if status == 503 else 900)
+    one = [Provider("A", "k", "m", api.url)]
+    api.queue = [(503, {}), (503, {}), (200, openai("hi"))]
+    assert await run(Brain(one)) == "hi"
+    api.queue = [(503, {})] * 3
+    with pytest.raises(AllProvidersFailed):
+        await run(Brain(one))
+    api.queue = [(401, {}), (200, openai("never"))]
+    with pytest.raises(AllProvidersFailed):
+        await run(Brain(one))
+    assert len(api.queue) == 1
+
+
 async def test_chat_only_provider_never_gets_commands(api):
     with pytest.raises(AllProvidersFailed):
         await run(Brain([Provider("R", "k", "m", api.url, commands=False)]), Runner())
