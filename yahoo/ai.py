@@ -1,6 +1,6 @@
 """Talks to the AI providers and drives the tool-calling loop.
 
-Fallback rule: a failed provider is replaced by the next one only while nothing
+Fallback rule: a slow or failed provider is replaced by the next one only while nothing
 has been changed on the server yet, so no action can ever run twice.
 """
 
@@ -122,7 +122,7 @@ class OpenAIChat:
         if calls:
             # Tool calls go back untouched: Gemini hides a required signature in them.
             self.messages.append({"role": "assistant", "content": said, "tool_calls": raw_calls})
-        return Step(said.strip(), calls)
+        return Step(said.replace("\u200b", "").strip(), calls)      # some "say" one invisible character
 
     def add_results(self, results: list[tuple[Call, str]]):
         for call, output in results:
@@ -133,6 +133,7 @@ class Brain:
     def __init__(self, providers=None):
         self.providers = [p for p in (config.PROVIDERS if providers is None else providers) if p.key]
         self.ready_at: dict[str, float] = {}
+        self.slow_until: dict[str, float] = {}
         self.http: aiohttp.ClientSession | None = None
 
     async def start(self):
@@ -160,41 +161,76 @@ class Brain:
         raise AllProvidersFailed
 
     async def _first_answer(self, usable, system, messages, runner) -> str | None:
-        ready = [p for p in usable if time.monotonic() >= self.ready_at.get(p.name, 0)]
-        for p in ready:
-            limit = config.STEP_TIMEOUT if p is ready[-1] else config.QUICK_TIMEOUT
-            try:
-                return await self._converse(p, system, messages, runner, limit)
-            except (ProviderError, asyncio.TimeoutError) as e:
-                wait = e.cooldown if isinstance(e, ProviderError) else 15
-                self.ready_at[p.name] = time.monotonic() + wait
-                log.warning("%s failed (%s), resting it for %ds", p.name, str(e) or "timed out", wait)
-                if runner and runner.touched:
-                    return "lost my train of thought halfway, so check if anything's left to do."
+        """Asks the next AI when one fails, and also when one is slow: free ones sometimes go silent for a minute.
+        The first to answer gets the job. Until then none of them can do anything, so nothing happens twice."""
+        now, pictures = time.monotonic(), any(not isinstance(m["content"], str) for m in messages)
+        line = [p for p in usable if now >= self.ready_at.get(p.name, 0)]
+        line.sort(key=lambda p: (pictures and not p.vision, now < self.slow_until.get(p.name, 0)))
+        running = {}
+        try:
+            while line or running:
+                # One that can't see the picture is only asked once the others have failed
+                if line and (not running or not pictures or line[0].vision):
+                    p = line.pop(0)
+                    chat = self.open_chat(p, system, messages, runner.schemas if runner else [])
+                    task = asyncio.create_task(asyncio.wait_for(chat.step(), config.STEP_TIMEOUT))
+                    task.add_done_callback(lambda t: t.cancelled() or t.exception())    # nobody looks at a loser's error
+                    running[task] = p, chat, time.monotonic()
+                done, _ = await asyncio.wait(running, timeout=config.SLOW_AFTER if line else None,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    continue
+                task = done.pop()
+                p, chat, started = running.pop(task)
+                try:
+                    step = task.result()
+                    for other, (late, _, since) in running.items():
+                        other.cancel()
+                        if since < started:
+                            self.slow_until[late.name] = time.monotonic() + config.SLOW_BREAK
+                            log.info("%s is slow, %s answered first", late.name, p.name)
+                    running.clear()
+                    return await self._converse(chat, step, runner, alone=not line)
+                except (ProviderError, asyncio.TimeoutError) as e:
+                    wait = e.cooldown if isinstance(e, ProviderError) else 15
+                    self.ready_at[p.name] = time.monotonic() + wait
+                    log.warning("%s failed (%s), resting it for %ds", p.name, str(e) or "timed out", wait)
+                    if runner and runner.touched:
+                        return f"{runner.said} lost my train of thought halfway, so check if anything's left to do.".strip()
+        finally:
+            for task in running:
+                task.cancel()
         return None
 
-    async def _converse(self, provider, system, messages, runner, limit) -> str:
-        chat = self.open_chat(provider, system, messages, runner.schemas if runner else [])
-        for _ in range(config.MAX_STEPS):
-            step = await self._step(chat, runner, limit)
+    async def _converse(self, chat, step, runner, alone) -> str:
+        for n in range(config.MAX_STEPS):
+            if n:
+                step = await self._next_step(chat, runner, alone)
             if not step.calls or not runner:
                 if not step.text and not (runner and runner.touched):
                     raise ProviderError("empty reply")
-                return step.text
-            chat.add_results([(c, await runner.call(c.name, c.args)) for c in step.calls])
+                # Pointing this out made one AI act on plain chatting too, so another one gets a fresh look instead
+                if runner and not n and not alone and runner.only_claimed(step.text):
+                    raise ProviderError("only claimed to have done it", 0)
+                return step.text or runner.said
+            said, results = runner.wrap_up([(c, await runner.call(c.name, c.args)) for c in step.calls])
+            if said:
+                return said
+            chat.add_results(results)
         return "that's a lot of steps, so i stopped there. tell me what's left."
 
-    async def _step(self, chat, runner, limit) -> Step:
-        """One AI reply. Once a command has changed something we can't switch provider any more,
-        so short hiccups and rate limits are waited out instead of leaving the job half done."""
-        for attempt in range(3):
+    async def _next_step(self, chat, runner, alone) -> Step:
+        """One more reply from the same AI. Once a command has changed something we can't switch any more,
+        so silence, short hiccups and rate limits are waited out instead of leaving the job half done."""
+        limits = [config.ASK_AGAIN_AFTER, config.ASK_AGAIN_AFTER, config.STEP_TIMEOUT]
+        while True:
             try:
                 # Only the AI call is timed; tools may wait for someone to press confirm.
-                return await asyncio.wait_for(
-                    chat.step(), config.STEP_TIMEOUT if runner and runner.touched else limit)
+                return await asyncio.wait_for(chat.step(), limits.pop(0))
             except (ProviderError, asyncio.TimeoutError) as e:
-                wait = e.cooldown if isinstance(e, ProviderError) else 1
-                if attempt == 2 or not (runner and runner.touched) or wait > config.MAX_WAIT:
+                silent = isinstance(e, asyncio.TimeoutError)
+                wait = 0 if silent else e.cooldown
+                if not limits or wait > config.MAX_WAIT or not (runner.touched or silent and alone):
                     raise
                 log.info("mid-command hiccup (%s), retrying in %ds", str(e) or "timed out", wait)
                 await asyncio.sleep(wait)

@@ -398,23 +398,6 @@ async def test_a_timeout_is_logged_as_one(world, caplog, monkeypatch):
     assert "timed out" in caplog.text
 
 
-async def test_a_stuck_ai_is_given_up_on_sooner_while_another_can_answer(monkeypatch):
-    monkeypatch.setattr(config, "QUICK_TIMEOUT", 0.05)
-    monkeypatch.setattr(config, "STEP_TIMEOUT", 5)
-
-    class Chat:
-        def __init__(self, name):
-            self.wait = {"stuck": 60, "slow": 0.2}[name]
-
-        async def step(self):
-            await asyncio.sleep(self.wait)
-            return ai.Step("hey")
-    brain = ai.Brain([config.Provider(n, "k", "m", "http://x") for n in ("stuck", "slow")])
-    monkeypatch.setattr(brain, "open_chat", lambda provider, *_: Chat(provider.name))
-    start = time.monotonic()
-    assert await brain.run("s", []) == "hey" and time.monotonic() - start < 2
-
-
 async def test_the_ai_comes_back_while_the_alert_is_being_sent(world, monkeypatch):
     sent, upkeep = [], world.bot.upkeep
 

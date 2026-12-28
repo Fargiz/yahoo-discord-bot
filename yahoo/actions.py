@@ -97,7 +97,7 @@ def undo_mute(m: discord.Member) -> tuple[str, dict]:
     return ("mute_member", {"member": str(m.id), "minutes": left}) if left else ("unmute_member", {"member": str(m.id)})
 
 
-@tool("Mute (time out) a member. Up to 28 days.",
+@tool("Mute (timeout) a member. Up to 28 days.",
       {"member": MEMBER, "minutes": number("How long, in minutes. Default 10."), "reason": REASON},
       required=["member"], perms=["moderate_members"])
 async def mute_member(ctx: Context, member, minutes=10, reason=None):
@@ -234,7 +234,7 @@ async def clear_warnings(ctx: Context, member):
     return f"cleared {ctx.store.clear_warnings(ctx.guild.id, m.id)} warnings of {safe(m.name)}"
 
 
-@tool("Change a member's nickname. Leave nickname out to reset it.",
+@tool("Change a member's nickname (nick, rename). Leave nickname out to reset it.",
       {"member": MEMBER, "nickname": text("New nickname, up to 32 characters")},
       required=["member"], perms=["manage_nicknames"])
 async def set_nickname(ctx: Context, member, nickname=None):
@@ -294,7 +294,7 @@ UNDELETABLE = (discord.MessageType.recipient_add, discord.MessageType.recipient_
                discord.MessageType.thread_starter_message)
 
 
-@tool("Delete the last N messages, newest first. Can be limited to one member or to messages containing "
+@tool("Delete (purge, clear) the last N messages, newest first. Can be limited to one member or to messages containing "
       "some text. Pinned messages are kept.",
       {"count": number("How many messages, 1 to 200"), "from_member": MEMBER,
        "containing": text("Only messages containing this text")},
@@ -338,7 +338,8 @@ async def pin_message(ctx: Context, channel, message, unpin=False):
     return f"{'unpinned' if unpin else 'pinned'} a message from {safe(msg.author.name)}"
 
 
-@tool("Post a message in a channel as Yahoo, optionally pinging everyone or everyone online (here).",
+@tool("Post (say, tell, announce) a message in a channel as Yahoo, optionally pinging everyone or everyone online "
+      "(here).",
       {"message": text("What to post"), "ping": choice("Who to ping", "none", "everyone", "here")},
       perms=["view_channel", "send_messages"], in_channel=True)
 async def send_message(ctx: Context, channel, message="", ping="none"):
@@ -393,7 +394,7 @@ def before_lock(ctx: Context, channel) -> dict:
     return saved
 
 
-@tool("Lock a channel so regular members can't type.", {"minutes": time_limit("it unlocks")},
+@tool("Lock (close) a channel so regular members can't type.", {"minutes": time_limit("it unlocks")},
       perms=["manage_channels", "manage_roles"], in_channel=True)
 async def lock_channel(ctx: Context, channel, minutes=None):
     if isinstance(channel, discord.Thread):
@@ -439,7 +440,7 @@ async def lock_channel(ctx: Context, channel, minutes=None):
     return f"locked {channel.mention}{for_text(minutes)}{note}"
 
 
-@tool("Unlock a locked channel.", perms=["manage_channels", "manage_roles"], in_channel=True)
+@tool("Unlock (open) a locked channel.", perms=["manage_channels", "manage_roles"], in_channel=True)
 async def unlock_channel(ctx: Context, channel):
     if isinstance(channel, discord.Thread):
         raise ToolError("that's a thread, i can only unlock channels")
@@ -464,7 +465,7 @@ async def unlock_channel(ctx: Context, channel):
     return f"unlocked {channel.mention}"
 
 
-@tool("Set slowmode.", {"seconds": number("Seconds between messages, 0 turns it off, max 21600"),
+@tool("Set slowmode (slow mode).", {"seconds": number("Seconds between messages, 0 turns it off, max 21600"),
                          "minutes": time_limit("it goes back to how it was")},
       required=["seconds"], perms=["manage_channels"], in_channel=True)
 async def set_slowmode(ctx: Context, channel, seconds, minutes=None):
@@ -540,7 +541,7 @@ async def check_grantable(ctx: Context, role: discord.Role, member: discord.Memb
         await ctx.confirm(f"give **{safe(member.name)}** the **{safe(role.name)}** role? it can: {', '.join(risky)}")
 
 
-@tool("Give a member a role.", {"member": MEMBER, "role": ROLE, "minutes": time_limit("it's taken away")}, required=["member", "role"],
+@tool("Give a role to a member (add it).", {"member": MEMBER, "role": ROLE, "minutes": time_limit("it's taken away")}, required=["member", "role"],
       perms=["manage_roles"])
 async def give_role(ctx: Context, member, role, minutes=None):
     m, r = await ctx.member(member), ctx.role(role)
@@ -553,7 +554,7 @@ async def give_role(ctx: Context, member, role, minutes=None):
     return f"gave {safe(m.name)} the {safe(r.name)} role{for_text(minutes)}"
 
 
-@tool("Take a role away from a member.", {"member": MEMBER, "role": ROLE}, required=["member", "role"],
+@tool("Take a role away from a member (remove it).", {"member": MEMBER, "role": ROLE}, required=["member", "role"],
       perms=["manage_roles"])
 async def take_role(ctx: Context, member, role):
     m, r = await ctx.member(member), ctx.role(role)

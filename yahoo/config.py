@@ -55,8 +55,10 @@ MAX_STEPS = 8               # AI round trips per command
 MAX_ACTIONS = 10            # server changes per command
 CONFIRM_SECONDS = 60
 PURGE_CONFIRM_ABOVE = 25    # deleting more messages than this asks first
-STEP_TIMEOUT = 15           # seconds one AI gets to answer
-QUICK_TIMEOUT = 8           # the same while another AI can take over
+SLOW_AFTER = 2              # seconds until the next AI is asked as well, and the first answer counts
+SLOW_BREAK = 60             # an AI that was too slow is asked last for this long
+ASK_AGAIN_AFTER = 8         # in the middle of a command only the same AI can go on, so it's asked again after this
+STEP_TIMEOUT = 15           # longest wait for one answer
 RETRY_WAIT = 10             # longest pause before trying again when every AI is briefly busy
 MAX_WAIT = 30               # longest pause for a rate limit in the middle of a command
 TIMER_CHECK_SECONDS = 15    # how often timed actions are checked
@@ -77,13 +79,17 @@ class Provider:
 # Fastest first. Each model has its own free limit, so the later ones cover for a busy one.
 GEMINI_MODELS = env("GEMINI_MODEL", "gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-helium").split(",")
 
-# Tried top to bottom; providers without a key are skipped.
+GEMINI = [Provider(m.strip(), env("GEMINI_API_KEY"), m.strip(),
+                   "https://generativelanguage.googleapis.com/v1beta/openai", vision=True)
+          for m in GEMINI_MODELS if m.strip()]
+
+# Asked top to bottom: the next one when one fails or is slow. Providers without a key are skipped.
 PROVIDERS = [
-    *(Provider(m.strip(), env("GEMINI_API_KEY"), m.strip(),
-               "https://generativelanguage.googleapis.com/v1beta/openai", vision=True)
-      for m in GEMINI_MODELS if m.strip()),
+    *GEMINI[:2],
+    # Very quick, but good for only two or three requests a minute
     Provider("Groq", env("GROQ_API_KEY"), env("GROQ_MODEL", "openai/gpt-oss-120b"),
              "https://api.groq.com/openai/v1"),
+    *GEMINI[2:],
     # Picks a random free model, so it may chat but never touches the server.
     Provider("OpenRouter", env("OPENROUTER_API_KEY"), env("OPENROUTER_MODEL", "openrouter/free"),
              "https://openrouter.ai/api/v1", commands=False),
@@ -120,6 +126,8 @@ still unclear who or what they mean, ask instead of guessing.
 - If they ask what they missed or for a summary, use read_chat, then give the main points in up to 6 \
 short lines with who said what. That's the one time a longer reply is fine.
 - Use a time limit only if they gave one ("for an hour", "until tomorrow"). It ends by itself.
+- Every action has a `reply`: what you say to them once it has worked, in your own voice. If they asked for \
+more than this one action, leave `reply` empty and go on with the rest.
 - Don't ask "are you sure?" yourself. Risky actions show their own confirm button.
 - Say something is done only if the tool said so. If a tool returns an error, tell them plainly why. \
 Don't look for another way around a refusal.

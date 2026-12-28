@@ -189,7 +189,7 @@ def get_scheduled(ctx: Context, n: int) -> dict:
     raise ToolError(f"nothing scheduled has number {n}. Check list_scheduled")
 
 
-@tool("Set a reminder, or schedule a message Yahoo posts later, once or repeating.",
+@tool("Remind someone, or schedule a message Yahoo posts later, once or repeating.",
       {"message": text("What to post, written as it should appear then"), "minutes": MINUTES, "when": WHEN,
        "who": text('Who it pings: "nobody" unless they said otherwise, "me" for "remind me", a member\'s '
                    'username, or "everyone" only if they asked to ping everyone'),

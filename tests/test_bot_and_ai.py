@@ -53,6 +53,7 @@ async def test_offline_brain(world, monkeypatch):
 
 class Runner:
     schemas = [{"name": "mute", "description": "d", "parameters": {"type": "object", "properties": {}, "required": []}}]
+    said = "got him."
 
     def __init__(self, touch=False):
         self.touched, self.touch, self.calls = False, touch, []
@@ -61,6 +62,12 @@ class Runner:
         self.calls.append((name, args))
         self.touched = self.touch
         return "muted bob"
+
+    def wrap_up(self, results):
+        return "", results
+
+    def only_claimed(self, reply):
+        return "muted" in reply
 
 
 @pytest.fixture
@@ -114,8 +121,26 @@ async def test_fallback_before_but_never_after_an_action(api, monkeypatch):
     monkeypatch.setattr("yahoo.ai.cooldown_for", lambda status, retry=None: 0.05)      # no need to really wait
     api.queue = [(200, openai(calls=[CALL])), (500, {})]
     r = Runner(touch=True)
-    assert "halfway" in await run(Brain(two), r)
+    assert (await run(Brain(two), r)).startswith("got him. lost my train of thought halfway")
     assert len(r.calls) == 1
+
+
+async def test_an_ai_that_only_claims_is_replaced(api):
+    brain = Brain([Provider("A", "k", "m", api.url), Provider("B", "k", "m", api.url)])
+    api.queue = [(200, openai("muted him")), (200, openai(calls=[CALL])), (200, openai("now he's muted"))]
+    r = Runner(touch=True)
+    assert await run(brain, r) == "now he's muted" and len(r.calls) == 1
+    api.queue = [(200, openai("muted him")), (200, openai("he's muted already"))]
+    assert await run(brain, Runner()) == "he's muted already"      # nobody else is left, and that may well be true
+    api.queue = [(200, openai("he got muted yesterday"))]
+    assert await run(brain) == "he got muted yesterday"             # only chatting
+
+
+async def test_an_invisible_answer_is_no_answer(api):
+    api.queue = [(200, openai("\u200b")), (200, openai("hi"))]
+    assert await run(Brain([Provider("A", "k", "m", api.url), Provider("B", "k", "m", api.url)])) == "hi"
+    api.queue = [(200, openai(calls=[CALL])), (200, openai("\u200b"))]
+    assert await run(Brain([Provider("A", "k", "m", api.url)]), Runner(touch=True)) == "got him."
 
 
 async def test_busy_ai_is_tried_again(api, monkeypatch):

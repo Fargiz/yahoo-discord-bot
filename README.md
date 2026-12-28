@@ -37,7 +37,7 @@ You need Python 3.10 or newer, a Discord account and at least one AI key.
 | Groq | [console.groq.com](https://console.groq.com/keys) | chat and commands |
 | OpenRouter | [openrouter.ai](https://openrouter.ai/keys) | chat only |
 
-They're tried in that order. Add two if you can, so one covers for the other when it hits a limit.
+They're asked in that order. When one is slow or hits its limit, the next one steps in, so add at least two if you can.
 
 **3. Set it up**
 

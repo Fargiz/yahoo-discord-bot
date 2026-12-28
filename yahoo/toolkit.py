@@ -59,9 +59,21 @@ class Tool:
     hidden: bool = False    # only for timers, the AI never sees it
 
     @property
+    def acts(self) -> bool:
+        """It does something, so the AI's answer can come along with it. Undo reports through what it reverses."""
+        return self.changes or self.name == "undo_last"
+
+    @property
     def schema(self) -> dict:
+        params, required = dict(self.params), self.required
+        for key in params.keys() - set(required):       # some AIs send null for these, and Groq refuses that otherwise
+            spec = params[key] = {**params[key], "type": [params[key]["type"], "null"]}
+            if "enum" in spec:
+                spec["enum"] = [*spec["enum"], None]
+        if self.acts:       # what "reply" is for is explained once, in config.COMMANDS
+            params, required = {**params, "reply": {"type": "string"}}, [*required, "reply"]
         return {"name": self.name, "description": self.description,
-                "parameters": {"type": "object", "properties": self.params, "required": self.required}}
+                "parameters": {"type": "object", "properties": params, "required": required}}
 
 
 TOOLS: dict[str, Tool] = {}
@@ -137,6 +149,48 @@ def clean_args(tool: Tool, raw: dict) -> dict:
     if missing:
         raise ToolError(f"missing: {', '.join(missing)}")
     return args
+
+
+# ── Is that all they asked for? ──────────────────────────────────────────────
+
+AMOUNT = re.compile(r"\d{1,9}((sec(ond)?|m(in(ute)?|o(nth)?)?|h(r|our)?|d(ay)?|w(k|eek)?|y(r|ear)?|[ap]m|st|nd|rd|th|x)"
+                    r"\d{0,2})*")
+
+
+def words_of(said) -> list[str]:
+    """The words in a text, without 's and plural endings. Times and amounts ("10mins") don't count."""
+    said = re.sub(r"[&+]", " and ", str(said).lower().replace("’", "'"))
+    found = [w.removesuffix("'s").rstrip("s") for w in re.findall(r"[^\W_]+(?:'[^\W_]+)*", said)]
+    return [w for w in found if w and not AMOUNT.fullmatch(w)]
+
+
+JOINTS = frozenset(words_of("and then also plus n nd"))       # each of these promises one more action
+# These ask for nothing by themselves. Every other word has to be part of an action that worked.
+SMALL_WORDS = frozenset(words_of("""
+    a an the this that it its i i'm im me my we us our you your u ur he he's hes him his she she's shes her hers they
+    their they're someone people person guy member user is are was be been being has had have to for from in on at of off
+    out up down into by with as or so just now rn here there again too back about like can could would will should may
+    want wanna need gotta let lets go do does did make put set get got turn called named please pls plz thanks thx ty
+    hey hi hello yo ok okay bro dude man lol cause because since until till next last ago today tonight tomorrow morning
+    evening night noon midnight half second sec minute min hour hr day week month year am pm
+    monday tuesday wednesday thursday friday saturday sunday
+    fam bruh mate homie lmao haha fr frfr ong ngl tbh rq asap af quick quickly real really actually already still maybe
+    kinda lil little bit very super damn omg tho though immediately instantly"""))
+# An action's description can say "all" or "not" without having covered theirs.
+NEVER_COVERED = JOINTS | set(words_of("all both each every everyone everything not no only but if unless except them"))
+# Results the AI still has to explain
+TROUBLED = re.compile(r"ERROR|, but |, except |can't be undone")
+# Don't tell it which words aren't covered: one AI took a "fam" at the end for a second message to post.
+NOT_SENT = ("[They haven't seen your reply yet. If they asked for something you haven't done, do it now. "
+            "If not, do nothing more and answer them.]")
+# An order answered with one of these claims, but without any tool, was never carried out
+ORDERS = frozenset(words_of("""
+    mute unmute timeout kick ban unban warn delete purge lock unlock pin unpin rename promote demote announce post
+    schedule undo"""))
+CLAIMS = frozenset(words_of("""
+    muted unmuted timed kicked banned unbanned warned deleted purged locked unlocked pinned unpinned renamed promoted
+    demoted announced posted scheduled undid undone done gone cleared removed sent"""))
+QUESTIONS = frozenset(words_of("who what when where why which how did does should"))
 
 
 # ── Name matching ────────────────────────────────────────────────────────────
@@ -402,10 +456,13 @@ def is_mod(store, member) -> bool:
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 class ToolRunner:
-    def __init__(self, ctx: Context):
+    def __init__(self, ctx: Context, asked: str = ""):
         self.ctx = ctx
         ctx.runner = self
         self.done: list[str] = []       # receipts, written by code and not by the AI
+        self.replies: list[str] = []    # what the AI wants to say about each action that worked
+        self.asked = words_of(asked)    # the request, and the words in it that ask for nothing more
+        self.covered = SMALL_WORDS | set(words_of(config.TRIGGER_WORD))
         self.channel = None             # where the last call took place
         self.try_again = False          # it failed because of trouble that passes
         self.schemas = [t.schema for t in TOOLS.values()
@@ -435,6 +492,8 @@ class ToolRunner:
                 raise ToolError(f"there is no tool called {name}")
             if raw is None:
                 raise ToolError("arguments were not valid JSON, try again")
+            raw = dict(raw)
+            reply = str(raw.pop("reply", None) or "").strip()
             if not ctx.system and (not is_mod(ctx.store, ctx.author) or (tool.owner_only and not ctx.is_owner)):
                 raise ToolError("they aren't allowed to use that")
             if tool.changes and len(self.done) >= config.MAX_ACTIONS:
@@ -472,7 +531,34 @@ class ToolRunner:
             ctx.store.log_action(ctx.guild.id, ctx.author.id, name, receipt, ctx.message.id,
                                  None if ctx.undoing else ctx.undo, undone=ctx.undoing)
             await self.post_log(receipt)
+        if tool.acts and not ctx.undoing and not TROUBLED.search(result):
+            self.replies.append(reply)
+            given = {k: v for k, v in raw.items() if v and k in tool.params}
+            about = [name, tool.description.split(". ")[0], *(f"{k} {tool.params[k]['description']}" for k in given)]
+            self.covered |= set(words_of(" ".join(about))) - NEVER_COVERED
+            self.covered |= set(words_of(" ".join(map(str, given.values()))))
         return result
+
+    @property
+    def said(self) -> str:
+        """The AI's words about what worked so far."""
+        return " ".join(dict.fromkeys(filter(None, self.replies)))
+
+    def wrap_up(self, results: list) -> tuple[str, list]:
+        """The answer the AI sent along with its actions, if that's the end of it: asking it once more takes seconds.
+        It may believe it's finished after half of the request, so every word they said has to be covered."""
+        if not (self.replies and self.replies[-1]) or any(
+                TROUBLED.search(out) or not TOOLS[call.name].acts for call, out in results):
+            return "", results
+        if set(self.asked) <= self.covered | JOINTS and sum(w in JOINTS for w in self.asked) < len(self.replies):
+            return self.said, results
+        call, out = results[-1]
+        return "", [*results[:-1], (call, f"{out}\n{NOT_SENT}")]
+
+    def only_claimed(self, reply: str) -> bool:
+        """For an answer without any tool: does it say that an order was carried out?"""
+        words = set(self.asked)
+        return "✓" in reply or bool(words & ORDERS and not words & QUESTIONS and CLAIMS & set(words_of(reply)))
 
     async def execute(self, tool, *args, **kwargs):
         try:

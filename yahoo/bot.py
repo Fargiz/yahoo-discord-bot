@@ -250,6 +250,20 @@ class Yahoo(discord.Client):
             others.append(a.filename)
         return parts, f"[attached, but you can't open it: {', '.join(others)[:300]}]" if others else ""
 
+    def earlier(self, convo: str, user_id: int) -> tuple[list[dict], list[str]]:
+        """This person's past messages and answers, and apart from those what was done for them. An AI that sees
+        its old "warned bob." as an answer to an order may give such an answer again without doing anything."""
+        talk, done = [], []
+        # Only their own: other people's words must not look like orders.
+        past = self.store.recall(convo, config.HISTORY_TURNS, user_id)
+        for asked, answer in zip(past[::2], past[1::2]):
+            receipts = re.findall(r"(?m)^-# ✓ (.+)", answer["content"])
+            if receipts:
+                done.append(f"- {' '.join(asked['content'].split())[:200]} → {'; '.join(receipts)[:400]}")
+            else:
+                talk += [asked, answer]
+        return talk, done
+
     async def context_block(self, message, replied, labels) -> str:
         """What a human mod would see on screen. Also fills in the message labels."""
         lines = [f"Channel: {getattr(message.channel, 'name', '?')}",
@@ -281,6 +295,7 @@ class Yahoo(discord.Client):
         await message.reply(embed=card.set_thumbnail(url=self.user.display_avatar.url))
 
     async def answer(self, message: discord.Message, mod: bool):
+        started = time.monotonic()
         pics, note = await self.attached(message)
         said = f"{self.readable(message)} {note}".strip()
         if not said and not pics and not message.reference:
@@ -297,9 +312,10 @@ class Yahoo(discord.Client):
             if mod:
                 labels = {}
                 block = await self.context_block(message, replied, labels)
-                runner = ToolRunner(Context(self, self.store, message, labels))
-                # Only this person's own past messages: other people's words must not look like orders.
-                past = self.store.recall(convo, config.HISTORY_TURNS, message.author.id)
+                past, done = self.earlier(convo, message.author.id)
+                if done:
+                    block += "\n".join(["\nWhat you already did for them, oldest first:", *done])
+                runner = ToolRunner(Context(self, self.store, message, labels), f"{said} [picture]" if pics else said)
                 prompt = f"<CONTEXT>\n{block}\n</CONTEXT>\n\n{message.author.name} says to you: {said or '[no text]'}"
                 try:
                     reply = await self.brain.run(config.PERSONALITY + config.COMMANDS,
@@ -329,6 +345,7 @@ class Yahoo(discord.Client):
             await message.reply(final)
         except discord.HTTPException:       # the command itself may have been deleted
             await message.channel.send(final)
+        log.info("answered in %.1fs", time.monotonic() - started)
         await self.upkeep.ai_worked()
         self.store.remember(convo, message.author.id, f"{speaker}{said or '[image]'}"[:1500],
                             (reply + receipts).strip()[:1500] or "...")
