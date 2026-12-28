@@ -17,7 +17,7 @@ def main():
     if not config.OWNER_ID:
         stop("OWNER_ID is missing in .env. Put your own Discord user ID there.")
     if not any(p.key for p in config.PROVIDERS):
-        stop("No AI key found in .env. Add at least one, for example GEMINI_API_KEY.")
+        print("No AI key in .env yet: the bot will be online but can't chat or take commands.", file=sys.stderr)
 
     from yahoo.bot import Yahoo
     try:

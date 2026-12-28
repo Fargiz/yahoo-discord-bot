@@ -219,7 +219,8 @@ class Yahoo(discord.Client):
                         config.PERSONALITY + config.CHAT_ONLY,
                         past + [{"role": "user", "content": with_images(f"{quote}{speaker}{said or '[no text]'}")}])
                 except AllProvidersFailed:
-                    await message.reply("my brain's offline rn, try again in a bit")
+                    await message.reply("my brain's offline rn, try again in a bit" if self.brain.providers else
+                                        "i'm online but i've got no AI key yet, so i can't chat or do commands")
                     return
 
         # Receipts come from code, so they show what really happened whatever the AI says.

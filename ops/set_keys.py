@@ -46,7 +46,7 @@ for name, label in KEYS:
 if not values.get("DISCORD_TOKEN"):
     raise SystemExit("\nThe Discord token is required. Nothing was saved.")
 if not any(values.get(k) for k, _ in KEYS[1:]):
-    raise SystemExit("\nAdd at least one AI key. Nothing was saved.")
+    print("\nNo AI key yet: the bot will be online but can't chat or take commands. Run this again to add one.")
 try:
     print("\nBot:", discord_get("/users/@me", values["DISCORD_TOKEN"])["username"])
     flags = discord_get("/applications/@me", values["DISCORD_TOKEN"]).get("flags", 0)
