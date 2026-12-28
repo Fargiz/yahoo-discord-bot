@@ -88,6 +88,7 @@ Don't run the same bot token in two places, or every command happens twice.
 
 ## First things to tell it
 
+- `yahoo help` shows everything it can do
 - `yahoo set the ranks to Member, Helper, Mod` (lowest first), so promote and demote work
 - `yahoo log everything in #mod-log`
 - `yahoo take commands from the Mod role`, if you want your mods to use it too
@@ -130,7 +131,7 @@ slowmode, pins, renames and created channels or roles. Kicks, sent messages and 
 
 - Name and keys: `.env`
 - Personality, limits and AI providers: `yahoo/config.py`
-- A new action: add a function to `yahoo/actions.py`
+- A new action: add a function to `yahoo/actions.py`, and its name to `yahoo/help.py`
 - Tests: `pip install -r requirements.txt pytest pytest-asyncio`, then `python -m pytest`.
   GitHub also runs them on every change, on Linux and Windows, and checks that the Docker setup works
 

@@ -12,6 +12,7 @@ import discord
 
 from . import actions  # noqa: F401  (registers the tools)
 from . import config, extras
+from . import help as helping
 from .ai import AllProvidersFailed, Brain
 from .automod import AutoMod
 from .storage import Storage
@@ -181,7 +182,10 @@ class Yahoo(discord.Client):
         key = (message.channel.id, message.author.id)
         try:
             async with self.locks[key]:
-                await self.answer(message, mod)
+                if helping.is_question(self.readable(message)):
+                    await self.show_help(message, mod)
+                else:
+                    await self.answer(message, mod)
         except discord.Forbidden:
             log.warning("not allowed to reply in channel %s", message.channel.id)
         except discord.HTTPException as e:
@@ -243,6 +247,14 @@ class Yahoo(discord.Client):
                 labels[f"#{i}"] = m
                 lines.append(f"[#{i}] {describe(m)}")
         return "\n".join(lines)
+
+    async def show_help(self, message: discord.Message, mod: bool):
+        owner = message.author.id == config.OWNER_ID
+        card = helping.card(mod or owner, owner, message.guild is not None)
+        if message.guild and not message.channel.permissions_for(message.guild.me).embed_links:
+            await message.reply(helping.as_text(card))
+            return
+        await message.reply(embed=card.set_thumbnail(url=self.user.display_avatar.url))
 
     async def answer(self, message: discord.Message, mod: bool):
         said, pics = self.readable(message), await self.images(message)
