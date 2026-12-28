@@ -1,6 +1,3 @@
-import json
-
-import anthropic
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -47,7 +44,7 @@ async def test_no_ai_key_yet(world):
 async def test_offline_brain(world, monkeypatch):
     async def fail(*args, **kwargs):
         raise AllProvidersFailed
-    monkeypatch.setattr(world.brain, "providers", [Provider("Fake", "k", "m")], raising=False)
+    monkeypatch.setattr(world.brain, "providers", [Provider("Fake", "k", "m", "http://unused")], raising=False)
     monkeypatch.setattr(world.brain, "run", fail)
     assert "offline" in await world.says(OWNER, "yahoo hi")
 
@@ -134,25 +131,3 @@ async def test_images_only_for_models_that_can_see(api):
     await run(Brain([Provider("A", "k", "m", api.url)]), messages=pic)
     assert api.got[0]["messages"][1]["content"][1]["image_url"]["url"] == "data:image/png;base64,QQ=="
     assert "can't see" in api.got[1]["messages"][1]["content"]
-
-
-def claude(content, stop):
-    return {"id": "m", "type": "message", "role": "assistant", "model": "claude-haiku-5-5", "content": content,
-            "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
-
-
-async def test_claude_loop(api):
-    think = {"type": "thinking", "thinking": "", "signature": "s"}
-    use = {"type": "tool_use", "id": "t1", "name": "mute", "input": {"member": "bob"}}
-    api.queue = [(200, claude([think, use], "tool_use")), (200, claude([{"type": "text", "text": "done"}], "end_turn"))]
-    brain, r = Brain([Provider("Claude", "k", "claude-haiku-5-5", vision=True)]), Runner()
-    await brain.start()
-    await brain.claude.close()
-    brain.claude = anthropic.AsyncAnthropic(api_key="k", base_url=api.url, max_retries=0)
-    assert await brain.run("sys", USER, r) == "done"
-    await brain.close()
-    sent = api.got[1]["messages"]
-    assert sent[1]["content"][0]["signature"] == "s" and sent[1]["content"][1]["id"] == "t1"
-    assert sent[2]["content"][0] == {"type": "tool_result", "tool_use_id": "t1", "content": "muted bob"}
-    assert api.got[0]["output_config"] == {"effort": "low"}
-    assert json.dumps(api.got[0]["tools"][0]["input_schema"])

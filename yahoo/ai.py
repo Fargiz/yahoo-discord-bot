@@ -11,7 +11,6 @@ import time
 from dataclasses import dataclass, field
 
 import aiohttp
-import anthropic
 
 from . import config
 
@@ -126,79 +125,21 @@ class OpenAIChat:
             self.messages.append({"role": "tool", "tool_call_id": call.id, "content": output})
 
 
-class ClaudeChat:
-    """One conversation with Claude through the official SDK."""
-
-    def __init__(self, client, provider, system, messages, tools):
-        self.client, self.provider, self.system = client, provider, system
-        self.messages = []
-        for m in messages:
-            content = without_images(m["content"], provider.vision)
-            if isinstance(content, list):
-                content = [
-                    p if p["type"] == "text" else
-                    {"type": "image", "source": {"type": "base64", "media_type": p["media_type"],
-                                                 "data": p["data"]}}
-                    for p in content
-                ]
-            self.messages.append({"role": m["role"], "content": content})
-        self.tools = [{"name": t["name"], "description": t["description"],
-                       "input_schema": t["parameters"]} for t in tools]
-
-    async def step(self) -> Step:
-        extra = {"tools": self.tools} if self.tools else {}
-        try:
-            reply = await self.client.messages.create(
-                model=self.provider.model, max_tokens=config.MAX_TOKENS, system=self.system,
-                messages=self.messages, output_config={"effort": "low"}, **extra,
-            )
-        except anthropic.APIStatusError as e:
-            raise ProviderError(f"HTTP {e.status_code}: {e.message[:300]}",
-                                cooldown_for(e.status_code, e.response.headers.get("retry-after"))) from e
-        except anthropic.APIConnectionError as e:
-            raise ProviderError("connection problem", 15) from e
-
-        if reply.stop_reason == "refusal":
-            raise ProviderError("declined to answer")
-        text = "".join(b.text for b in reply.content if b.type == "text").strip()
-        calls = [Call(b.id, b.name, b.input if isinstance(b.input, dict) else None)
-                 for b in reply.content if b.type == "tool_use"]
-        if calls and reply.stop_reason != "tool_use":
-            raise ProviderError("reply was cut off in the middle of a tool call")
-        if calls:
-            self.messages.append({"role": "assistant", "content": reply.content})
-        return Step(text, calls)
-
-    def add_results(self, results: list[tuple[Call, str]]):
-        self.messages.append({"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": call.id, "content": output}
-            for call, output in results
-        ]})
-
-
 class Brain:
     def __init__(self, providers=None):
         self.providers = [p for p in (config.PROVIDERS if providers is None else providers) if p.key]
         self.ready_at: dict[str, float] = {}
         self.http: aiohttp.ClientSession | None = None
-        self.claude: anthropic.AsyncAnthropic | None = None
 
     async def start(self):
         self.http = aiohttp.ClientSession()
-        for p in self.providers:
-            if not p.base_url:
-                self.claude = anthropic.AsyncAnthropic(api_key=p.key, max_retries=0)
 
     async def close(self):
         if self.http:
             await self.http.close()
-        if self.claude:
-            await self.claude.close()
 
     def open_chat(self, provider, system, messages, tools):
-        if provider.base_url:
-            return OpenAIChat(self.http, provider, system, messages, tools)
-        return ClaudeChat(self.claude, provider, system, messages, tools)
+        return OpenAIChat(self.http, provider, system, messages, tools)
 
     async def run(self, system: str, messages: list[dict], runner=None) -> str:
         """Returns the AI's final words. `runner` (a ToolRunner) makes tools available."""

@@ -39,7 +39,7 @@ class Provider:
     name: str
     key: str
     model: str
-    base_url: str = ""      # empty = use the Anthropic SDK
+    base_url: str           # any OpenAI-compatible API
     vision: bool = False
     commands: bool = True   # trusted to run server commands
 
@@ -50,10 +50,6 @@ PROVIDERS = [
              "https://generativelanguage.googleapis.com/v1beta/openai", vision=True),
     Provider("Groq", env("GROQ_API_KEY"), env("GROQ_MODEL", "openai/gpt-oss-120b"),
              "https://api.groq.com/openai/v1"),
-    Provider("Cerebras", env("CEREBRAS_API_KEY"), env("CEREBRAS_MODEL", "gpt-oss-120b"),
-             "https://api.cerebras.ai/v1"),
-    Provider("Claude", env("ANTHROPIC_API_KEY"), env("CLAUDE_MODEL", "claude-haiku-5-5"),
-             vision=True),
     # Picks a random free model, so it may chat but never touches the server.
     Provider("OpenRouter", env("OPENROUTER_API_KEY"), env("OPENROUTER_MODEL", "openrouter/free"),
              "https://openrouter.ai/api/v1", commands=False),

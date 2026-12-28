@@ -12,7 +12,6 @@ import urllib.request
 
 ENV = "/opt/yahoo/.env"
 KEYS = [("DISCORD_TOKEN", "Discord bot token"), ("GEMINI_API_KEY", "Gemini key"), ("GROQ_API_KEY", "Groq key"),
-        ("CEREBRAS_API_KEY", "Cerebras key"), ("ANTHROPIC_API_KEY", "Claude key"),
         ("OPENROUTER_API_KEY", "OpenRouter key (chat only)")]
 
 

@@ -28,8 +28,6 @@ You need Python 3.10 or newer, a Discord account and at least one AI key.
 |---|---|---|
 | Gemini | [aistudio.google.com](https://aistudio.google.com/apikey) | chat and commands, sees images |
 | Groq | [console.groq.com](https://console.groq.com/keys) | chat and commands |
-| Cerebras | [cloud.cerebras.ai](https://cloud.cerebras.ai) | chat and commands |
-| Claude | [platform.claude.com](https://platform.claude.com) | chat and commands, sees images |
 | OpenRouter | [openrouter.ai](https://openrouter.ai/keys) | chat only |
 
 They're tried in that order. Add two if you can, so one covers for the other when it hits a limit.

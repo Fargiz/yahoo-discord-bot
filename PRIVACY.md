@@ -24,8 +24,7 @@ and recent conversation with the bot. When someone allowed to command the bot ta
 from that channel are sent too, including other people's, with usernames, so it can understand things like "mute him".
 These aren't saved by the bot.
 
-It uses one or more of [Google Gemini](https://policies.google.com/privacy), [Groq](https://groq.com/privacy-policy),
-[Cerebras](https://www.cerebras.ai/privacy-policy), [Anthropic](https://www.anthropic.com/legal/privacy) and
+It uses one or more of [Google Gemini](https://policies.google.com/privacy), [Groq](https://groq.com/privacy-policy) and
 [OpenRouter](https://openrouter.ai/privacy). They handle data under their own policies, and some may use content
 from free plans to improve their products.
 
