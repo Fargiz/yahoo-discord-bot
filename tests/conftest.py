@@ -109,6 +109,7 @@ class World:
     def __init__(self, tmp_path):
         self.requests, self.past, self.answer, self.asked = [], [], True, []
         self.fail = {}
+        self.stored, self.entrants = {}, []      # messages by ID, and who reacted with 🎉
         self.brain = ScriptedBrain()
         self.store = Storage(tmp_path / "t.db")
         self.bot = Yahoo(self.store, self.brain)
@@ -140,6 +141,13 @@ class World:
             before = int(kw.get("params", {}).get("before", 2**63))
             newest = sorted(self.past, key=lambda m: -int(m["id"]))
             return [m for m in newest if int(m["id"]) < before][:kw["params"]["limit"]]
+        if route.method == "GET" and "/reactions/" in path:
+            return [user(u, NAMES[u]) for u in self.entrants] if "after" not in kw.get("params", {}) else []
+        if route.method == "GET" and "/messages/" in path:
+            found = self.stored.get(path.rsplit("/", 1)[1])
+            if not found:
+                raise discord.NotFound(type("Resp", (), {"status": 404, "reason": "Not Found"})(), "gone")
+            return found
         if "/bans" in path and route.method == "GET":
             return [{"user": user(OUTSIDER, "gone"), "reason": None}] if "after" not in kw.get("params", {}) else []
         if route.method == "GET" and "/members/" in path:       # everyone else is already cached
@@ -150,7 +158,10 @@ class World:
         if path == "/users/@me/channels":
             return {"id": "900000000000000000", "type": 1, "recipients": [user(int(body["recipient_id"]), "x")]}
         if route.method in ("POST", "PATCH") and "/messages" in path and "bulk" not in path:
-            return message(now_id(), BOT, (body or {}).get("content") or "")
+            made = message(now_id(bump=len(self.stored)), BOT, (body or {}).get("content") or "")
+            made["embeds"] = (body or {}).get("embeds") or []
+            self.stored[made["id"]] = made
+            return made
         if route.method == "PATCH" and "/members/" in path:
             return member(int(path.rsplit("/", 1)[1]))
         if route.method == "POST" and path.endswith("/roles"):

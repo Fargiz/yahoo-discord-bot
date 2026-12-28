@@ -37,6 +37,11 @@ RAID_SECONDS, RAID_JOINS, RAID_NEW_ACCOUNTS = 60, 15, 6
 NEW_ACCOUNT_DAYS = 7
 RAID_QUIET_MINUTES = 15                     # between alerts for the same server
 
+WELCOMES_PER_MINUTE = 5     # past this it's probably a raid, so new members aren't welcomed
+MAX_SCHEDULED = 50          # reminders and giveaways waiting per server
+SUMMARY_MESSAGES = 300      # "what did I miss?" reads at most this many messages
+SUMMARY_CHARS = 9000        # and this much text, newest first
+
 BACKUPS_KEPT = 7            # daily copies of the database
 AI_DOWN_MINUTES = 5         # how long every AI must fail before the owner gets a DM
 AI_PROBE_MINUTES = 10       # how often it then checks whether the AI is back
@@ -103,6 +108,9 @@ opinion ("should I ban him?") or joking, just talk and use no action tools.
 still unclear who or what they mean, ask instead of guessing.
 - Name people by username and messages by their label, like "replied" or "#3".
 - "Move a role up/down" is move_role. "Promote/demote a person" is promote_member.
+- Times: the CONTEXT says what time it is for them. Work out "Friday at 8" from that.
+- If they ask what they missed or for a summary, use read_chat, then give the main points in up to 6 \
+short lines with who said what. That's the one time a longer reply is fine.
 - Use a time limit only if they gave one ("for an hour", "until tomorrow"). It ends by itself.
 - Don't ask "are you sure?" yourself. Risky actions show their own confirm button.
 - Say something is done only if the tool said so. If a tool returns an error, tell them plainly why. \

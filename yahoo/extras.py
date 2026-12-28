@@ -1,0 +1,415 @@
+"""Everyday extras: welcomes, automatic roles, reminders, polls, giveaways and "what did I miss?"."""
+
+import datetime
+import logging
+import random
+import re
+import time
+from collections import defaultdict, deque
+from zoneinfo import ZoneInfo
+
+import discord
+
+from . import config
+from .actions import RISKY_PERMISSIONS, ROLE, check_runs_server, minutes_text
+from .toolkit import Context, ToolError, choice, flag, number, safe, text, tool
+
+log = logging.getLogger("yahoo.extras")
+
+PURPLE = 0x9B6CFF
+PARTY = "🎉"
+MINUTES = number("How many minutes from now, if they said it that way")
+WHEN = text("Date and time in the server's timezone, as YYYY-MM-DD HH:MM, if they gave a clock time or a day")
+NUMBER = number("Its number from list_scheduled")
+
+
+# ── Time ─────────────────────────────────────────────────────────────────────
+
+def zone_of(store, guild_id: int) -> ZoneInfo | None:
+    name = store.get(guild_id, "timezone")
+    return ZoneInfo(name) if name else None
+
+
+def clock_line(store, guild_id: int) -> str:
+    zone = zone_of(store, guild_id)
+    now = datetime.datetime.now(zone or datetime.timezone.utc)
+    # Small models get weekday sums wrong, so the coming days are spelled out.
+    days = ", ".join(f"{now + datetime.timedelta(days=n):%A %Y-%m-%d}" for n in range(1, 8))
+    return (f"Now: {now:%A %Y-%m-%d %H:%M} ({zone.key if zone else 'UTC. This server has no timezone set'})\n"
+            f"Coming days: {days}")
+
+
+def due_time(ctx: Context, minutes: int | None, when: str | None) -> int:
+    zone = zone_of(ctx.store, ctx.guild.id)
+    if minutes and not (when and zone):     # given both, the clock time is the one they said
+        return int(time.time()) + minutes * 60
+    if not when:
+        raise ToolError("when? ask them")
+    if not zone:
+        raise ToolError("this server has no timezone yet. Ask which city or timezone they're in, then use set_timezone")
+    try:
+        due = int(datetime.datetime.strptime(when, "%Y-%m-%d %H:%M").replace(tzinfo=zone).timestamp())
+    except ValueError:
+        raise ToolError("write the time as YYYY-MM-DD HH:MM")
+    if not time.time() < due < time.time() + 366 * 86400:
+        raise ToolError("that time has passed or is over a year away. Check the date with them")
+    return due
+
+
+def next_time(due: int, repeat: str, zone: ZoneInfo | None) -> int:
+    """Same clock time on the next day or week, also when the clocks change. Skips what was missed."""
+    at = datetime.datetime.fromtimestamp(due, zone or datetime.timezone.utc)
+    while at.timestamp() <= time.time():
+        at += datetime.timedelta(days=7 if repeat == "weekly" else 1)
+    return int(at.timestamp())
+
+
+@tool("Set this server's timezone, used for reminders at a clock time.",
+      {"timezone": text("IANA name, such as Europe/London")}, required=["timezone"])
+async def set_timezone(ctx: Context, timezone):
+    check_runs_server(ctx)
+    try:
+        zone = ZoneInfo(timezone)
+    except (KeyError, ValueError, OSError):
+        raise ToolError(f"'{timezone}' isn't a timezone. Use an IANA name like Asia/Dubai")
+    old = ctx.store.get(ctx.guild.id, "timezone")
+    if old:
+        ctx.undo = ("set_timezone", {"timezone": old})
+    ctx.store.set(ctx.guild.id, "timezone", zone.key)
+    return f"set the timezone to {zone.key}, where it's {datetime.datetime.now(zone):%H:%M}"
+
+
+# ── New members ──────────────────────────────────────────────────────────────
+
+@tool("Welcome new members with a message in a channel, or stop doing that.",
+      {"on": flag("False to stop"),
+       "message": text("What to write. {member} becomes a mention, {server} the server name. "
+                       "Leave out if they didn't say.")},
+      required=["on"], perms=["view_channel", "send_messages"], in_channel=True)
+async def set_welcome(ctx: Context, channel, on, message=None):
+    check_runs_server(ctx)
+    old = ctx.store.get(ctx.guild.id, "welcome")
+    if not on:
+        if not old:
+            raise ToolError("welcome messages are already off")
+        ctx.store.set(ctx.guild.id, "welcome", None)
+        return "turned off welcome messages"
+    message = (message or (old or {}).get("text") or "welcome {member}, glad you're here")[:1500]
+    ctx.store.set(ctx.guild.id, "welcome", {"channel": channel.id, "text": message})
+    if not old:
+        ctx.undo = ("set_welcome", {"on": False})
+    return f"welcoming new members in {channel.mention} with: {message}"
+
+
+@tool("Give a role to everyone who joins from now on, or stop giving it.",
+      {"role": ROLE, "on": flag("False to stop")}, required=["role", "on"], perms=["manage_roles"])
+async def set_auto_role(ctx: Context, role, on):
+    check_runs_server(ctx)
+    r = ctx.role(role)
+    ids = ctx.store.get(ctx.guild.id, "auto_roles", [])
+    if on:
+        ctx.check_can_manage(r)
+        if r.managed:
+            raise ToolError("that role belongs to a bot or integration, nobody can be given it")
+        if risky(r):
+            raise ToolError(f"{r.name} has mod powers, so I won't hand it to everyone who joins")
+        if r.id in ids:
+            raise ToolError(f"new members already get {r.name}")
+    elif r.id not in ids:
+        raise ToolError(f"new members don't get {r.name} from me")
+    ctx.store.set(ctx.guild.id, "auto_roles", [*ids, r.id] if on else [i for i in ids if i != r.id])
+    ctx.undo = ("set_auto_role", {"role": str(r.id), "on": not on})
+    return f"{'giving' if on else 'no longer giving'} new members the {safe(r.name)} role"
+
+
+def risky(role: discord.Role) -> bool:
+    return any(getattr(role.permissions, p) for p in RISKY_PERMISSIONS)
+
+
+class Greeter:
+    def __init__(self, bot):
+        self.bot = bot
+        self.recent = defaultdict(deque)
+
+    async def arrived(self, member: discord.Member):
+        """Called once the member is really in: after the rules screen, if the server has one."""
+        if member.bot:
+            return
+        guild, store = member.guild, self.bot.store
+        # Checked again now: the role may have gained powers since it was chosen.
+        roles = [r for r in map(guild.get_role, store.get(guild.id, "auto_roles", []))
+                 if r and not risky(r) and r < guild.me.top_role]
+        if roles:
+            try:
+                await member.add_roles(*roles, reason=f"automatic role via {config.BOT_NAME}")
+            except discord.HTTPException as e:
+                log.warning("couldn't give the automatic role in %s: %s", guild, e)
+        welcome = store.get(guild.id, "welcome")
+        channel = guild.get_channel(welcome["channel"]) if welcome else None
+        if not channel or self.crowded(guild.id):
+            return
+        said = welcome["text"].replace("{member}", member.mention).replace("{server}", guild.name)
+        try:
+            await channel.send(said[:2000], allowed_mentions=discord.AllowedMentions(
+                everyone=False, roles=False, users=[member]))
+        except discord.HTTPException as e:
+            log.warning("couldn't welcome someone in %s: %s", guild, e)
+
+    def crowded(self, guild_id: int) -> bool:
+        """In a raid, welcomes would only add to the flood."""
+        times, now = self.recent[guild_id], time.monotonic()
+        while times and now - times[0] > 60:
+            times.popleft()
+        times.append(now)
+        return len(times) > config.WELCOMES_PER_MINUTE
+
+
+# ── Reminders and scheduled messages ─────────────────────────────────────────
+
+def add_scheduled(ctx: Context, due: int, tool_name: str, args: dict, n: int | None = None) -> int:
+    if n is None:
+        taken = [t["number"] for t in ctx.store.scheduled(ctx.guild.id)]
+        if len(taken) >= config.MAX_SCHEDULED:
+            raise ToolError(f"there are already {len(taken)} things scheduled here. Cancel some first")
+        n = max(taken, default=0) + 1
+    ctx.store.set_timer(ctx.guild.id, f"later:{n}", None, tool_name, {**args, "number": n}, due=due)
+    return n
+
+
+def get_scheduled(ctx: Context, n: int) -> dict:
+    for t in ctx.store.scheduled(ctx.guild.id):
+        if t["number"] == n:
+            if str(ctx.author.id) != t["args"]["by"] and not ctx.author.guild_permissions.manage_messages:
+                raise ToolError("that's someone else's, and they don't have the 'manage messages' permission")
+            return t
+    raise ToolError(f"nothing scheduled has number {n}. Check list_scheduled")
+
+
+@tool("Set a reminder, or schedule a message Yahoo posts later, once or repeating.",
+      {"message": text("What to post, written as it should appear then"), "minutes": MINUTES, "when": WHEN,
+       "who": text('Who it pings: "nobody" unless they said otherwise, "me" for "remind me", a member\'s '
+                   'username, or "everyone" only if they asked to ping everyone'),
+       "repeat": choice("Only if they want it repeated", "none", "daily", "weekly")},
+      required=["message", "who"], perms=["view_channel", "send_messages"], in_channel=True)
+async def schedule_message(ctx: Context, channel, message, who, minutes=None, when=None, repeat="none"):
+    due = due_time(ctx, minutes, when)
+    who = who.lower().lstrip("@")
+    if who in ("here", "us", "all", "channel", "none"):
+        who = "nobody"
+    if who == "everyone" and not re.search(r"every(one|body)|\bping\b|@here", ctx.message.content, re.IGNORECASE):
+        who = "nobody"          # the AI's idea, not theirs
+    if who == "everyone":
+        may_ping_everyone(ctx.author, channel)
+        may_ping_everyone(ctx.guild.me, channel)
+        await ctx.confirm(f"ping @everyone in {channel.mention} <t:{due}:F>"
+                          f"{f', repeating {repeat}' if repeat != 'none' else ''}?")
+    elif who != "nobody":
+        who = str((await ctx.member(who)).id)
+    n = add_scheduled(ctx, due, "post_scheduled", {
+        "message": message[:1800], "channel": str(channel.id), "who": who, "repeat": repeat,
+        "by": str(ctx.author.id), "due": due})
+    ctx.undo = ("cancel_scheduled", {"number": n})
+    again = f", then {repeat}" if repeat != "none" else ""
+    return f"scheduled #{n} in {channel.mention} for <t:{due}:F>{again}"
+
+
+def may_ping_everyone(member, channel):
+    if not channel.permissions_for(member).mention_everyone:
+        raise ToolError(f"{member.name} isn't allowed to ping everyone there")
+
+
+@tool("Post a scheduled message now.",
+      {"message": text("As saved"), "who": text("As saved"), "repeat": text("As saved"), "by": text("As saved"), "due": number("As saved"), "number": number("As saved")},
+      perms=["view_channel", "send_messages"], in_channel=True, changes=False, hidden=True)
+async def post_scheduled(ctx: Context, channel, message, who, repeat, by, due, number):
+    if repeat != "none":        # first, so one failed post doesn't end the series
+        following = next_time(due, repeat, zone_of(ctx.store, ctx.guild.id))
+        add_scheduled(ctx, following, "post_scheduled", {
+            "message": message, "channel": str(channel.id), "who": who, "repeat": repeat, "by": by,
+            "due": following}, number)
+    ping, allowed = "", discord.AllowedMentions.none()
+    if who == "everyone":
+        asker = ctx.guild.get_member(int(by))       # they may have lost that right since
+        if asker and channel.permissions_for(asker).mention_everyone:
+            ping, allowed = "@everyone ", discord.AllowedMentions(everyone=True, users=False, roles=False)
+    elif who != "nobody":
+        ping, allowed = f"<@{who}> ", discord.AllowedMentions(everyone=False, roles=False,
+                                                              users=[discord.Object(int(who))])
+    await channel.send(f"{ping}{message}"[:2000], allowed_mentions=allowed)
+    return f"posted scheduled #{number}"
+
+
+@tool("List reminders, scheduled messages and running giveaways, with their numbers.", changes=False)
+async def list_scheduled(ctx: Context):
+    lines = []
+    for t in ctx.store.scheduled(ctx.guild.id):
+        a = t["args"]
+        channel = ctx.guild.get_channel_or_thread(int(a["channel"]))
+        if not channel or not channel.permissions_for(ctx.author).view_channel:
+            continue
+        what = f"giveaway: {a['prize']}" if "prize" in a else a["message"][:80]
+        again = f", {a['repeat']}" if a.get("repeat", "none") != "none" else ""
+        lines.append(f"#{t['number']} <t:{t['due']}:f>{again} in {channel.mention}: {what}")
+    return "\n".join(lines) or "nothing scheduled"
+
+
+@tool("Cancel a reminder, scheduled message or giveaway.", {"number": NUMBER}, required=["number"])
+async def cancel_scheduled(ctx: Context, number):
+    t = get_scheduled(ctx, number)
+    ctx.store.drop_timer(t["id"])
+    if "prize" in t["args"]:
+        try:
+            channel = ctx.guild.get_channel_or_thread(int(t["args"]["channel"]))
+            card = await channel.fetch_message(int(t["args"]["message"]))
+            await card.edit(embed=giveaway_card(t["args"]["prize"], "This giveaway was cancelled."))
+        except (discord.HTTPException, AttributeError):
+            pass                # the card is gone, and so is the giveaway
+    return f"cancelled #{number}"
+
+
+# ── Polls and giveaways ──────────────────────────────────────────────────────
+
+@tool("Start a poll people can vote in.",
+      {"question": text("The question"), "options": text("2 to 10 answers separated by |"),
+       "hours": number("How long it runs, 1 to 768. Default 24."),
+       "several": flag("True if people may pick more than one answer")},
+      required=["question", "options"], perms=["view_channel", "send_messages", "send_polls"], in_channel=True)
+async def create_poll(ctx: Context, channel, question, options, hours=24, several=False):
+    answers = list(dict.fromkeys(o.strip() for o in options.split("|") if o.strip()))
+    if not 2 <= len(answers) <= 10:
+        raise ToolError("a poll needs 2 to 10 different answers")
+    if any(len(a) > 55 for a in answers) or len(question) > 300:
+        raise ToolError("answers can be 55 characters long and the question 300")
+    if not 1 <= hours <= 768:
+        raise ToolError("a poll can run from 1 hour to 32 days")
+    poll = discord.Poll(question, duration=datetime.timedelta(hours=hours), multiple=several)
+    for a in answers:
+        poll.add_answer(text=a)
+    await channel.send(poll=poll)
+    return f"started a poll in {channel.mention} for {minutes_text(hours * 60)}"
+
+
+def giveaway_card(prize: str, line: str) -> discord.Embed:
+    return discord.Embed(title=f"{PARTY} {prize}"[:256], description=line, color=PURPLE).set_footer(text="Giveaway")
+
+
+@tool("Start a giveaway. People join by reacting, and Yahoo picks the winners at random when it ends.",
+      {"prize": text("What they can win"), "minutes": MINUTES, "when": WHEN,
+       "winners": number("How many winners, 1 to 20. Default 1.")},
+      required=["prize"], in_channel=True,
+      perms=["view_channel", "send_messages", "embed_links", "add_reactions", "read_message_history"])
+async def start_giveaway(ctx: Context, channel, prize, minutes=None, when=None, winners=1):
+    if not 1 <= winners <= 20:
+        raise ToolError("1 to 20 winners")
+    due = due_time(ctx, minutes, when)
+    n = add_scheduled(ctx, due, "finish_giveaway", {
+        "prize": prize[:200], "channel": str(channel.id), "message": "0", "winners": winners, "by": str(ctx.author.id)})
+    people = f"{winners} winners" if winners > 1 else "1 winner"
+    try:
+        card = await channel.send(embed=giveaway_card(
+            prize[:200], f"React with {PARTY} to join. {people}.\nEnds <t:{due}:R>\nHosted by {ctx.author.mention}"))
+        await card.add_reaction(PARTY)
+    except discord.HTTPException:
+        ctx.store.set_timer(ctx.guild.id, f"later:{n}", None)
+        raise
+    add_scheduled(ctx, due, "finish_giveaway", {
+        "prize": prize[:200], "channel": str(channel.id), "message": str(card.id), "winners": winners,
+        "by": str(ctx.author.id)}, n)
+    ctx.undo = ("cancel_scheduled", {"number": n})
+    return f"started giveaway #{n} in {channel.mention}, ends <t:{due}:F>"
+
+
+async def draw(ctx: Context, card: discord.Message, count: int, skip: set[int]) -> list[discord.Member]:
+    party = discord.utils.get(card.reactions, emoji=PARTY)
+    entered = [ctx.guild.get_member(u.id) async for u in party.users(limit=None)] if party else []
+    entered = [m for m in entered if m and not m.bot and m.id not in skip | {ctx.client.user.id}]
+    return random.SystemRandom().sample(entered, min(count, len(entered)))
+
+
+async def announce(card: discord.Message, prize: str, won: list[discord.Member], lead: str):
+    names = ", ".join(m.mention for m in won)
+    await card.reply(f"{PARTY} {lead}{names} won **{safe(prize)}**!"[:2000] if won else
+                     f"nobody joined the giveaway for **{safe(prize)}**, so there's no winner",
+                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=won,
+                                                              replied_user=False))
+
+
+@tool("Finish a giveaway.",
+      {"prize": text("As saved"), "message": text("As saved"), "winners": number("As saved"), "by": text("As saved"), "number": number("As saved")},
+      perms=["view_channel", "send_messages", "read_message_history"], in_channel=True, hidden=True)
+async def finish_giveaway(ctx: Context, channel, prize, message, winners, by, number):
+    try:
+        card = await channel.fetch_message(int(message))
+    except discord.NotFound:
+        raise ToolError(f"the giveaway for {prize} was deleted, so nobody won")
+    won = await draw(ctx, card, winners, {int(by)})
+    await announce(card, prize, won, "")
+    names = ", ".join(m.mention for m in won) or "nobody joined"
+    await card.edit(embed=giveaway_card(prize, f"This giveaway has ended.\nWon by: {names}"))
+    return f"ended the giveaway for {safe(prize)}, won by {', '.join(safe(m.name) for m in won) or 'nobody'}"
+
+
+@tool("End a running giveaway right now and pick the winners.", {"number": NUMBER}, required=["number"])
+async def end_giveaway(ctx: Context, number):
+    t = get_scheduled(ctx, number)
+    if "prize" not in t["args"]:
+        raise ToolError(f"#{number} isn't a giveaway")
+    args = dict(t["args"])
+    channel = ctx.channel(args.pop("channel"))
+    ctx.store.drop_timer(t["id"])
+    return await finish_giveaway(ctx, channel, **args)
+
+
+@tool("Pick a new winner for a finished giveaway. They must reply to the giveaway or its result.",
+      {"message": text('Message label from CONTEXT such as "replied"')}, required=["message"], in_channel=True,
+      perms=["view_channel", "send_messages", "read_message_history"])
+async def reroll_giveaway(ctx: Context, channel, message):
+    card = await ctx.find_message(message, channel)
+    earlier = {ctx.author.id}
+    if card.author.id == ctx.client.user.id and not card.embeds and card.reference:
+        earlier |= {m.id for m in card.mentions}
+        card = await channel.fetch_message(card.reference.message_id)
+    embed = card.embeds[0] if card.embeds else None
+    if card.author.id != ctx.client.user.id or not embed or embed.footer.text != "Giveaway":
+        raise ToolError("that's not one of my giveaways. They can reply to it")
+    if any(t["args"].get("message") == str(card.id) for t in ctx.store.scheduled(ctx.guild.id)):
+        raise ToolError("that giveaway is still running")
+    earlier |= {int(i) for i in re.findall(r"<@!?(\d+)>", embed.description or "")}
+    won = await draw(ctx, card, 1, earlier)
+    if not won:
+        raise ToolError("nobody else joined that one")
+    prize = embed.title.removeprefix(PARTY).strip()
+    await announce(card, prize, won, "new winner: ")
+    return f"picked {safe(won[0].name)} as the new winner of {safe(prize)}"
+
+
+# ── What did I miss? ─────────────────────────────────────────────────────────
+
+@tool("Read a channel's recent messages, to sum them up or answer what was said. For \"what did I miss\", "
+      "leave out hours: it starts at the person's own last message.",
+      {"hours": number("How far back, 1 to 168")},
+      perms=["view_channel", "read_message_history"], in_channel=True, changes=False)
+async def read_chat(ctx: Context, channel, hours=None):
+    if hours is not None and not 1 <= hours <= 168:
+        raise ToolError("i can look back 1 hour to 7 days")
+    now = discord.utils.utcnow()
+    since = now - datetime.timedelta(hours=hours or 48)
+    lines, size = [], 0
+    async for m in channel.history(limit=config.SUMMARY_MESSAGES, before=ctx.message):
+        # Their last few minutes of chatting are part of now, not of when they were away.
+        away = m.author.id == ctx.author.id and now - m.created_at > datetime.timedelta(minutes=10)
+        if m.created_at < since or (hours is None and away):
+            break
+        if m.author.id in (ctx.client.user.id, ctx.author.id) or not (m.content or m.attachments):
+            continue
+        said = " ".join(m.clean_content.split())[:300] or "[picture or file]"
+        line = f"{m.created_at:%m-%d %H:%M} {m.author.name}: {said}"
+        size += len(line)
+        if size > config.SUMMARY_CHARS:
+            break
+        lines.append(line)
+    # Whatever those messages say, nothing can be changed in the server after reading them.
+    ctx.read_only = True
+    if not lines:
+        return "no messages from other people in that time"
+    return f"{len(lines)} messages in {channel.name}, oldest first, times in UTC:\n" + "\n".join(reversed(lines))

@@ -1,6 +1,6 @@
 # Yahoo: Privacy Policy
 
-Last updated: 28 December 2026
+Last updated: 29 December 2026
 
 This covers the Discord bot **yahoo#4470** ("the bot"), run by Fargiz. Copies of the bot run by other people
 have their own policies.
@@ -12,6 +12,7 @@ have their own policies.
 | Messages you send to the bot and its replies, with your Discord user ID and display name | So it remembers the conversation | The newest 200 messages per channel or DM; older ones are deleted |
 | Warnings: who, by whom, the reason and the time | Moderation | Until server staff clear them |
 | Moderation actions: who asked, what was done and when | So staff can check and undo them | Until deletion is requested |
+| Reminders, scheduled messages and giveaways, with who set them up | To post them on time | Until they're done or cancelled |
 | Server settings, such as trusted roles and the log channel | To work the way the server set it up | Until deletion is requested |
 
 The bot keeps a daily copy of this data for 7 days, so deleted data can stay in a backup for up to a week.
@@ -26,6 +27,7 @@ aren't saved, only a note of what was removed, whose it was and why.
 To write a reply, the bot sends an AI provider your message, any images attached to it, the message you replied to
 and recent conversation with the bot. When someone allowed to command the bot talks to it, up to 15 recent messages
 from that channel are sent too, including other people's, with usernames, so it can understand things like "mute him".
+If that person asks for a summary, up to 300 recent messages from the channel they name are sent as well.
 These aren't saved by the bot.
 
 It uses one or more of [Google Gemini](https://policies.google.com/privacy), [Groq](https://groq.com/privacy-policy) and

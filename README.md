@@ -92,6 +92,8 @@ Don't run the same bot token in two places, or every command happens twice.
 - `yahoo log everything in #mod-log`
 - `yahoo take commands from the Mod role`, if you want your mods to use it too
 - `yahoo turn on automod` (or just one part: spam, scams, invites, raids, warnings). It's off until you say so
+- `yahoo our timezone is London time`, so "Friday at 8" means your Friday at 8
+- `yahoo welcome new people in #general`, and `yahoo give everyone who joins the Member role`
 - `yahoo ignore #partners for automod`, and `yahoo mute people for a day at 5 warnings`
 
 ## What it can do
@@ -102,6 +104,7 @@ Don't run the same bot token in two places, or every command happens twice.
 | Messages | delete one, delete many (by person or text), pin, unpin, post, ping everyone |
 | Channels | lock, unlock, slowmode, rename, topic, create, delete |
 | Roles | give, take, promote, demote, move up/down, create, edit, delete |
+| Community | welcome messages, roles for new members, reminders and scheduled or repeating messages, polls, giveaways, "what did I miss?" |
 | By itself, if you turn it on | delete spam, scam links and invites, mute repeat offenders, warn you about raids, mute after too many warnings |
 | Itself | settings, trusted roles, log channel, always-on channels, forget a chat |
 
@@ -117,6 +120,8 @@ slowmode, pins, renames and created channels or roles. Kicks, sent messages and 
 - You can't use Yahoo to do something your own Discord permissions and role don't allow.
 - Kicks, bans, pings, deleting channels or roles, giving powerful roles and deleting more than 25
   messages wait for a button press from the person who asked.
+- After reading a chat to sum it up, Yahoo can't change anything until your next message, so nothing written there
+  can trick it.
 - Lines starting with ✓ are written by the code after an action worked, not by the AI.
 - What people write to Yahoo, and recent messages around commands, are sent to the AI provider you set up.
   Google may use free-tier Gemini chats to improve its products.

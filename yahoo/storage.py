@@ -123,16 +123,23 @@ class Storage:
             self.db.execute("UPDATE actions SET undone = 1 WHERE id = ?", (action_id,))
 
     # Timers: a tool call to run later. One per key, so a newer decision replaces an older one.
-    def set_timer(self, guild_id: int, key: str, minutes: int | None, tool: str = "", args: dict | None = None):
+    def set_timer(self, guild_id: int, key: str, minutes: int | None, tool: str = "", args: dict | None = None,
+                  due: int | None = None):
         with self.db:
             self.db.execute("DELETE FROM timers WHERE guild_id = ? AND key = ?", (guild_id, key))
-            if minutes:
+            if minutes or due:
                 self.db.execute("INSERT INTO timers (guild_id, key, tool, args, due) VALUES (?, ?, ?, ?, ?)",
-                                (guild_id, key, tool, json.dumps(args), int(time.time()) + minutes * 60))
+                                (guild_id, key, tool, json.dumps(args), due or int(time.time()) + minutes * 60))
 
     def due_timers(self) -> list[dict]:
         return [{**dict(r), "args": json.loads(r["args"])} for r in self.db.execute(
             "SELECT * FROM timers WHERE due <= ? ORDER BY due", (int(time.time()),))]
+
+    def scheduled(self, guild_id: int) -> list[dict]:
+        """Reminders and giveaways, which people see by number."""
+        return [{**dict(r), "args": json.loads(r["args"]), "number": int(r["key"].split(":")[1])}
+                for r in self.db.execute("SELECT * FROM timers WHERE guild_id = ? AND key LIKE 'later:%' "
+                                         "ORDER BY due", (guild_id,))]
 
     def drop_timer(self, timer_id: int):
         with self.db:

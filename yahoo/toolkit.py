@@ -33,6 +33,7 @@ class Tool:
     in_channel: bool
     changes: bool
     owner_only: bool
+    hidden: bool = False    # only for timers, the AI never sees it
 
     @property
     def schema(self) -> dict:
@@ -43,7 +44,8 @@ class Tool:
 TOOLS: dict[str, Tool] = {}
 
 
-def tool(description, params=None, *, required=(), perms=(), in_channel=False, changes=True, owner_only=False):
+def tool(description, params=None, *, required=(), perms=(), in_channel=False, changes=True, owner_only=False,
+         hidden=False):
     """perms are checked on both the person asking and Yahoo. With in_channel, they are
     checked in the target channel and the function receives that channel."""
     def register(fn):
@@ -51,7 +53,7 @@ def tool(description, params=None, *, required=(), perms=(), in_channel=False, c
         if in_channel:
             props["channel"] = text("Channel name. Leave out for the current channel.")
         TOOLS[fn.__name__] = Tool(fn.__name__, description, props, list(required), fn,
-                                  tuple(perms), in_channel, changes, owner_only)
+                                  tuple(perms), in_channel, changes, owner_only, hidden)
         return fn
     return register
 
@@ -166,6 +168,7 @@ class Context:
     undo: tuple[str, dict] | None = None    # set by an action: the tool call that reverses it
     undoing: bool = False
     system: bool = False                    # a timer finishing something that was approved earlier
+    read_only: bool = False                 # set after reading a lot of other people's messages
     runner: object = None
 
     @property
@@ -289,7 +292,8 @@ class ToolRunner:
         self.ctx = ctx
         ctx.runner = self
         self.done: list[str] = []       # receipts, written by code and not by the AI
-        self.schemas = [t.schema for t in TOOLS.values() if ctx.is_owner or not t.owner_only]
+        self.schemas = [t.schema for t in TOOLS.values()
+                        if not t.hidden and (ctx.is_owner or not t.owner_only)]
 
     @property
     def touched(self) -> bool:
@@ -306,7 +310,7 @@ class ToolRunner:
         ctx = self.ctx
         try:
             tool = TOOLS.get(name)
-            if not tool:
+            if not tool or (tool.hidden and not ctx.system):
                 raise ToolError(f"there is no tool called {name}")
             if raw is None:
                 raise ToolError("arguments were not valid JSON, try again")
@@ -314,6 +318,8 @@ class ToolRunner:
                 raise ToolError("they aren't allowed to use that")
             if tool.changes and len(self.done) >= config.MAX_ACTIONS:
                 raise ToolError(f"hit the limit of {config.MAX_ACTIONS} actions per message")
+            if tool.changes and ctx.read_only:
+                raise ToolError("not in the same message as reading a chat. They can ask for it separately")
             args = clean_args(tool, raw)
             if not 1 <= args.get("minutes", 1) <= 365 * 1440:   # before anything happens
                 raise ToolError("a time limit goes from 1 minute to a year")

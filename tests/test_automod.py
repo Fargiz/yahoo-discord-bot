@@ -140,7 +140,7 @@ async def test_raid_alert_once(on):
     on.store.set(GUILD, "log_channel", GENERAL)
 
     def join(days):
-        return SimpleNamespace(guild=on.guild, bot=False,
+        return SimpleNamespace(guild=on.guild, bot=False, pending=True,
                                created_at=discord.utils.utcnow() - datetime.timedelta(days=days))
     for _ in range(config.RAID_NEW_ACCOUNTS - 1):
         await on.bot.on_member_join(join(1))

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import discord
 
 from . import actions  # noqa: F401  (registers the tools)
-from . import config
+from . import config, extras
 from .ai import AllProvidersFailed, Brain
 from .automod import AutoMod
 from .storage import Storage
@@ -50,6 +50,7 @@ class Yahoo(discord.Client):
         self.server_chats = defaultdict(deque)
         self.upkeep = Upkeep(self)
         self.automod = AutoMod(self)
+        self.greeter = extras.Greeter(self)
         self.tasks: list[asyncio.Task] = []
 
     async def setup_hook(self):
@@ -101,11 +102,11 @@ class Yahoo(discord.Client):
             self.store.drop_timer(timer["id"])
             if not guild:
                 continue
-            runner = self.runner_as_me(guild, "time limit ended")
+            runner = self.runner_as_me(guild, "scheduled")
             result = await runner.call(timer["tool"], timer["args"])
             log.info("timer %s: %s", timer["tool"], result)
             if result.startswith("ERROR"):
-                await runner.post_log(f"a time limit ended but it didn't work: {result}")
+                await runner.post_log(f"something scheduled didn't work: {result}")
 
     # ── When to answer ───────────────────────────────────────────────────────
 
@@ -153,6 +154,12 @@ class Yahoo(discord.Client):
 
     async def on_member_join(self, member: discord.Member):
         await self.automod.joined(member)
+        if not member.pending:
+            await self.greeter.arrived(member)
+
+    async def on_member_update(self, before: discord.Member, after: discord.Member):
+        if before.pending and not after.pending:        # accepted the server's rules
+            await self.greeter.arrived(after)
 
     async def on_message(self, message: discord.Message):
         if message.author.bot or message.type not in (discord.MessageType.default, discord.MessageType.reply):
@@ -218,7 +225,8 @@ class Yahoo(discord.Client):
     async def context_block(self, message, replied, labels) -> str:
         """What a human mod would see on screen. Also fills in the message labels."""
         lines = [f"Channel: {getattr(message.channel, 'name', '?')}",
-                 f"Asked by: {message.author.name} (display name {message.author.display_name})"]
+                 f"Asked by: {message.author.name} (display name {message.author.display_name})",
+                 extras.clock_line(self.store, message.guild.id)]
         people = [f"{m.name} (display name {m.display_name})" for m in message.mentions if m.id != self.user.id]
         if people:
             lines.append(f"People mentioned: {', '.join(people)}")

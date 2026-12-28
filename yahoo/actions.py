@@ -627,12 +627,15 @@ async def show_settings(ctx: Context):
         found = map(ctx.guild.get_role, ctx.store.get(ctx.guild.id, key, []))
         return ", ".join(r.name for r in found if r) or "none"
     log_channel = ctx.guild.get_channel(ctx.store.get(ctx.guild.id, "log_channel") or 0)
+    welcome_in = ctx.guild.get_channel((ctx.store.get(ctx.guild.id, "welcome") or {}).get("channel", 0))
     on = ctx.store.get(ctx.guild.id, "automod", {})
     ignored = [c.name for c in map(ctx.guild.get_channel, ctx.store.get(ctx.guild.id, "automod_ignored", [])) if c]
     always = [c.name for c in map(ctx.guild.get_channel, ctx.store.get(ctx.guild.id, "always_on", [])) if c]
     return (f"Trusted mod roles: {roles('trusted_roles')}\nRank ladder, lowest first: {roles('rank_ladder')}\n"
             f"Log channel: {log_channel.name if log_channel else 'none'}\n"
             f"Replies to everything in: {', '.join(always) or 'none'}\n"
+            f"Welcome messages: {f'in {welcome_in.name}' if welcome_in else 'off'}\n"
+            f"Roles for new members: {roles('auto_roles')}\nTimezone: {ctx.store.get(ctx.guild.id, 'timezone', 'not set')}\n"
             f"Automatic moderation: {', '.join(name for key, name in RULES.items() if on.get(key)) or 'off'}\n"
             f"Not checked by it: {', '.join(ignored) or 'none'}\nWarning steps: {steps_text(warning_steps(ctx))}")
 
