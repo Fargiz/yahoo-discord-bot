@@ -11,10 +11,11 @@ from weakref import WeakValueDictionary
 import discord
 
 from . import actions  # noqa: F401  (registers the tools)
-from . import config, emojis, extras, memory, setup_card
+from . import config, emojis, extras, memory, panels, privacy, setup_card
 from . import help as helping
 from .ai import AllProvidersFailed, Brain
 from .automod import AutoMod
+from .chatlog import ChatLog
 from .reports import ReportButton, Reports
 from .storage import Storage
 from .toolkit import TROUBLE, Context, ToolRunner, is_mod, stand_in, words_in, yes_or_no
@@ -56,7 +57,11 @@ class Yahoo(discord.Client):
         self.automod = AutoMod(self)
         self.greeter = extras.Greeter(self)
         self.reports = Reports(self)
-        self.add_dynamic_items(helping.HelpMenu, setup_card.SetupItem, ReportButton)      # also on cards from before a restart
+        self.chatlog = ChatLog(self)
+        self.ticket_times = defaultdict(deque)      # member → when they opened tickets
+        # Also on cards from before a restart
+        self.add_dynamic_items(helping.HelpMenu, setup_card.SetupItem, ReportButton, extras.JoinButton,
+                               panels.RoleButton, panels.TicketButton)
         self.tasks: list[asyncio.Task] = []
 
     def lock_for(self, key) -> asyncio.Lock:
@@ -187,9 +192,21 @@ class Yahoo(discord.Client):
         before, after = change.cached_message, change.message
         if after.author.bot or not after.edited_at or (before and before.content == after.content):
             return
+        self.chatlog.edited(before, after)
         await self.moderated(after, edited=True)
 
+    async def on_raw_message_delete(self, gone: discord.RawMessageDeleteEvent):
+        self.chatlog.deleted(gone.cached_message)
+
+    async def on_raw_bulk_message_delete(self, gone: discord.RawBulkMessageDeleteEvent):
+        for message in sorted(gone.cached_messages, key=lambda m: m.id):
+            self.chatlog.deleted(message)
+
+    async def on_member_remove(self, member: discord.Member):
+        self.chatlog.left(member)
+
     async def on_member_join(self, member: discord.Member):
+        self.chatlog.joined(member)
         try:
             await self.automod.joined(member)
         except Exception:       # a bug there must not cost anyone their welcome
@@ -216,7 +233,8 @@ class Yahoo(discord.Client):
             return
         else:
             needs_no_ai = (self.show_help if helping.is_question(said) else
-                           self.show_setup if setup_card.is_asked(said) else None)
+                           self.show_setup if setup_card.is_asked(said) else
+                           self.erase if privacy.is_asked(said) else None)
         if not (mod or needs_no_ai or message.author.id == config.OWNER_ID):
             busy = self.server_is_busy(message.guild.id if message.guild else 0)
             if busy:
@@ -274,14 +292,19 @@ class Yahoo(discord.Client):
         return parts, f"[attached, but you can't open it: {', '.join(others)[:300]}]" if others else ""
 
     def earlier(self, convo: str, user_id: int) -> tuple[list[dict], list[str]]:
-        """This person's past messages and answers, and apart from those what was done for them. An AI that sees
-        its old "warned bob." as an answer to an order may give such an answer again without doing anything."""
+        """This person's past messages and answers since something was last done for them, and apart from those a list
+        of everything before. An AI that sees its old "warned bob." as an answer to an order may give such an answer
+        again without doing anything. And an old order that failed must not look like the newest thing they said, or
+        "check again" makes it try that one."""
         talk, done = [], []
         # Only their own: other people's words must not look like orders.
         past = self.store.recall(convo, config.HISTORY_TURNS, user_id)
         for asked, answer in zip(past[::2], past[1::2]):
             receipts = re.findall(r"(?m)^-# ✓ (.+)", answer["content"])
             if receipts:
+                done += [f"- {' '.join(a['content'].split())[:200]} → nothing done, you said: "
+                         f"{' '.join(b['content'].split())[:200]}" for a, b in zip(talk[::2], talk[1::2])]
+                talk = []
                 done.append(f"- {' '.join(asked['content'].split())[:200]} → {'; '.join(receipts)[:400]}")
             else:
                 talk += [asked, answer]
@@ -314,6 +337,9 @@ class Yahoo(discord.Client):
     async def show_help(self, message: discord.Message, _mod: bool):
         await message.reply(view=helping.card_for(self, message.author))
 
+    async def erase(self, message: discord.Message, _mod: bool):
+        await privacy.handle(self, message)
+
     async def show_setup(self, message: discord.Message, mod: bool):
         if not message.guild:
             await message.reply("say that in your server, not here")
@@ -342,7 +368,8 @@ class Yahoo(discord.Client):
                 block = await self.context_block(message, replied, labels)
                 past, done = self.earlier(convo, message.author.id)
                 if done:
-                    block += "\n".join(["\nWhat you already did for them, oldest first:", *done])
+                    block += "\n".join(["\nWhat they asked before and what you did, oldest first. All of it is over, so don't do any "
+                                        "of it again by yourself. \"again\" or \"the rest\" means the last one:", *done])
                 runner = ToolRunner(Context(self, self.store, message, labels), f"{said} [picture]" if pics else said)
                 prompt = f"<CONTEXT>\n{block}\n</CONTEXT>\n\n{message.author.name} says to you: {said or '[no text]'}"
                 try:

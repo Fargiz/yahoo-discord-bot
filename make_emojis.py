@@ -303,6 +303,42 @@ def asleep(d):
     line(d, [(296, 140), (380, 140), (296, 238), (380, 238)], 32, ACC)
 
 
+def ticket(d):
+    box(d, 92, 158, 420, 354, 30)
+    for x in (92, 420):
+        dot(d, x, 256, 38, CUT)
+    for y in (196, 256, 316):
+        dot(d, 316, y, 13, CUT)
+    line(d, [(166, 226), (256, 226)], 28, ACC)
+    line(d, [(166, 288), (228, 288)], 28, ACC)
+
+
+def lock(d):
+    arc(d, 256, 206, 78, 180, 360, 42)
+    line(d, [(178, 206), (178, 260)], 42)
+    line(d, [(334, 206), (334, 260)], 42)
+    box(d, 126, 238, 386, 412, 34)
+    dot(d, 256, 306, 26, CUT)
+    line(d, [(256, 310), (256, 356)], 26, CUT)
+
+
+def edit(d):
+    """A pencil and the line it writes."""
+    d.polygon([(330, 106), (406, 182), (212, 376), (136, 300)], fill=MAIN)
+    d.polygon([(124, 318), (194, 388), (100, 412)], fill=ACC)
+    line(d, [(290, 146), (366, 222)], 20, CUT)
+    line(d, [(268, 404), (404, 404)], 34, ACC)
+
+
+def leave(d):
+    """The open door of `welcome`, with the arrow going out."""
+    box(d, 116, 100, 262, 412, 26)
+    box(d, 154, 140, 224, 372, 8, CUT)
+    d.rectangle([212, 210, 262, 302], fill=CUT)
+    line(d, [(212, 256), (396, 256)], 42, ACC)
+    line(d, [(332, 186), (404, 256), (332, 326)], 42, ACC)
+
+
 # name: (drawing, the normal emojis in the code that turn into it, colours)
 EMOJIS = {
     "orb": (orb, ["🔮"]), "people": (people, ["👤"]), "messages": (messages, ["💬"]), "channels": (channels, ["📁"]),
@@ -313,7 +349,8 @@ EMOJIS = {
     "raid": (raid, ["🚨"], RED, WHITE), "offline": (power, ["🔴"], RED), "online": (power, ["🟢"], GREEN),
     "ai": (ai, ["🟠"], AMBER), "delete": (delete, ["🗑️"]), "mute": (mute, ["🔇"]), "ignore": (ignore, ["🙈"]),
     "goto": (go_to, ["🔗"]), "refresh": (refresh, ["🔄"]), "question": (question, ["❓"]), "reminder": (reminder, ["⏰"]),
-    "wait": (slow_down, ["⏳"]), "asleep": (asleep, ["😴"]),
+    "wait": (slow_down, ["⏳"]), "asleep": (asleep, ["😴"]), "ticket": (ticket, ["🎫"]), "lock": (lock, ["🔒"]),
+    "edit": (edit, ["✏️"]), "leave": (leave, ["🚪"]),
 }
 
 

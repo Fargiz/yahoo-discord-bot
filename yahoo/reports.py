@@ -126,6 +126,7 @@ class Reports:
         if problem:
             await message.reply(problem)
             return
+        self.bot.chatlog.quiet.add(message.id)
         try:
             await message.delete()      # so the channel doesn't see who reported what
         except TROUBLE:

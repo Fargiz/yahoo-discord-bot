@@ -907,6 +907,7 @@ def settings(guild: discord.Guild, store, called=lambda thing: thing.name) -> di
         return ", ".join(called(c) for c in found if c) or "none"
     log_channel = guild.get_channel(store.get(guild.id, "log_channel") or 0)
     welcome_in = guild.get_channel((store.get(guild.id, "welcome") or {}).get("channel", 0))
+    tickets_in = guild.get_channel((store.get(guild.id, "tickets") or {}).get("channel", 0))
     on = store.get(guild.id, "automod", {})
     return {"Log channel": called(log_channel) if log_channel else "none",
             "Trusted mod roles": roles("trusted_roles"),
@@ -915,6 +916,8 @@ def settings(guild: discord.Guild, store, called=lambda thing: thing.name) -> di
             "Ranks, lowest first": roles("rank_ladder"),
             "Replies to everything in": channels("always_on"),
             "Roles for new members": roles("auto_roles"),
+            "Tickets": f"in {called(tickets_in)}" if tickets_in else "off",
+            "Deleted and edited messages, joins and leaves in the log": "on" if store.get(guild.id, "chat_log") else "off",
             "Timezone": store.get(guild.id, "timezone") or "not set",
             "Not checked by automatic moderation": channels("automod_ignored"),
             "Warning steps": steps_text(warning_steps(guild, store))}

@@ -26,10 +26,11 @@ async def test_past_commands_are_facts_and_not_examples(world):
     await world.says(OWNER, "yahoo mute bob for 10 min", [MUTE])
     await world.says(OWNER, "yahoo now him too", "who?")
     history, now = world.brain.seen[-1]["messages"][:-1], world.brain.seen[-1]["messages"][-1]["content"]
-    assert [m["content"] for m in history] == ["olivia: yahoo hi", "hey you"]
-    assert "did for them, oldest first:\n- olivia: yahoo mute bob for 10 min → muted bob for 10 min\n</CONTEXT>" in now
+    assert not history
+    assert ("- olivia: yahoo hi → nothing done, you said: hey you\n"
+            "- olivia: yahoo mute bob for 10 min → muted bob for 10 min\n</CONTEXT>") in now
     await world.says(OWNER, "yahoo who", "him")
-    assert [m["content"] for m in world.brain.seen[-1]["messages"]][2:4] == ["olivia: yahoo now him too", "who?"]
+    assert [m["content"] for m in world.brain.seen[-1]["messages"]][:2] == ["olivia: yahoo now him too", "who?"]
 
 
 @pytest.mark.parametrize("said, calls", [

@@ -83,7 +83,7 @@ async def test_no_emojis_is_no_problem(monkeypatch):
 async def test_a_giveaway_with_own_emojis_can_be_read_again(world, own_emojis):
     await do(world, "start_giveaway", prize="Nitro\n🎉 x", minutes=60)
     card = world.cards()[0]
-    assert said_in(card).startswith(f"## <:yh_party:{own_emojis['yh_party']}> Nitro 🎉 x\nReact with 🎉 to join.")
+    assert said_in(card).startswith(f"## <:yh_party:{own_emojis['yh_party']}> Nitro 🎉 x\n**Joined** · 0\n")
     card["reactions"] = [{"emoji": {"id": None, "name": "🎉"}, "count": 2, "me": True, "me_burst": False,
                           "burst_colors": [], "count_details": {"burst": 0, "normal": 2}}]
     world.entrants = [BOB]

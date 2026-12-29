@@ -146,9 +146,9 @@ async def test_giveaway_winners_stay_the_same_when_the_announcement_fails(world)
 
 
 async def test_giveaway_that_could_not_start_leaves_nothing_behind(world):
-    world.fail["/reactions/"] = aiohttp.ClientConnectionError()
-    assert "ERROR" in await do(world, "start_giveaway", prize="Nitro", minutes=5)
-    assert not timers(world) and world.did("DELETE", "/messages/")
+    world.fail["/messages"] = aiohttp.ClientConnectionError()
+    await do(world, "start_giveaway", prize="Nitro", minutes=5)
+    assert "ERROR" in world.results[-1] and not timers(world)
 
 
 async def test_ending_a_giveaway_early_can_be_tried_again(world):

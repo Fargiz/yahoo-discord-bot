@@ -346,3 +346,16 @@ async def test_shared_top_role_is_explained(world):
     bob._roles.add(R["Yahoo"])
     await world.says(OWNER, "yahoo reset bob's nickname", [("set_nickname", {"member": "bob"})], "nope")
     assert "share the same top role (Yahoo)" in world.results[0]
+
+
+async def test_an_old_order_that_failed_does_not_look_like_the_newest_one(world):
+    convo = f"ch_{GENERAL}"
+    for asked, answer in (("set up tickets here", "That didn't work."),
+                          ("delete the last 5 messages", "Gone.\n-# ✓ deleted 5 messages"),
+                          ("nice", "yep")):
+        world.store.remember(convo, OWNER, f"olivia: {asked}", answer)
+    await world.says(OWNER, "yahoo check again", "ok")
+    *past, now = world.brain.seen[0]["messages"]
+    assert [m["content"] for m in past] == ["olivia: nice", "yep"]
+    before = now["content"]
+    assert before.index("set up tickets here → nothing done, you said: That didn't work.") < before.index("→ deleted 5 messages")

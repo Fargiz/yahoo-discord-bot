@@ -6,6 +6,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from . import config
+
 
 class Storage:
     def __init__(self, path):
@@ -25,6 +27,8 @@ class Storage:
                 summary TEXT, at INTEGER);
             CREATE TABLE IF NOT EXISTS timers (
                 id INTEGER PRIMARY KEY, guild_id INTEGER, key TEXT, tool TEXT, args TEXT, due INTEGER);
+            CREATE TABLE IF NOT EXISTS entries (
+                message_id INTEGER, user_id INTEGER, PRIMARY KEY (message_id, user_id));
         """)
         # Columns added after the first release
         for table, column in (("actions", "batch INTEGER"), ("actions", "undo TEXT"),
@@ -44,6 +48,7 @@ class Storage:
         with self.db:       # cleared warnings can be brought back for a day or two, then they're really gone
             self.db.execute("UPDATE actions SET undo = NULL WHERE tool = 'clear_warnings' AND at < ?",
                             (int(time.time()) - 86400,))
+        self.drop_old_entries()
         folder.mkdir(exist_ok=True)
         part = target.with_suffix(".part")
         part.unlink(missing_ok=True)
@@ -153,6 +158,42 @@ class Storage:
         return [{**dict(r), "args": json.loads(r["args"]), "number": int(r["key"].split(":")[1])}
                 for r in self.db.execute("SELECT * FROM timers WHERE guild_id = ? AND key LIKE 'later:%' "
                                          "ORDER BY due", (guild_id,))]
+
+    # Who joined which giveaway, by the message of its card
+    def enter(self, message_id: int, user_id: int) -> bool:
+        """Joins, or leaves again. True if they're in now."""
+        with self.db:
+            if self.db.execute("DELETE FROM entries WHERE message_id = ? AND user_id = ?", (message_id, user_id)).rowcount:
+                return False
+            self.db.execute("INSERT INTO entries VALUES (?, ?)", (message_id, user_id))
+        return True
+
+    def entered(self, message_id: int) -> list[int]:
+        return [r["user_id"] for r in self.db.execute(
+            "SELECT user_id FROM entries WHERE message_id = ? ORDER BY rowid", (message_id,))]
+
+    def drop_entries(self, message_id: int):
+        with self.db:
+            self.db.execute("DELETE FROM entries WHERE message_id = ?", (message_id,))
+
+    def drop_old_entries(self):
+        """Card IDs hold the time they were posted. Giveaways that are still running keep theirs."""
+        running = {json.loads(r["args"]).get("message") for r in self.db.execute(
+            "SELECT args FROM timers WHERE tool = 'finish_giveaway'")}
+        oldest = (int((time.time() - config.ENTRIES_KEPT_DAYS * 86400) * 1000) - 1420070400000) << 22
+        for row in self.db.execute("SELECT DISTINCT message_id FROM entries WHERE message_id < ?", (oldest,)).fetchall():
+            if str(row["message_id"]) not in running:
+                self.drop_entries(row["message_id"])
+
+    def erase(self, user_id: int) -> dict[str, int]:
+        """What a person can have deleted themself. Returns how much there was of each."""
+        own = [r["id"] for r in self.db.execute("SELECT id, args FROM timers WHERE tool = 'post_scheduled'")
+               if (a := json.loads(r["args"]))["by"] == str(user_id) == a["who"]]
+        with self.db:
+            self.db.executemany("DELETE FROM timers WHERE id = ?", [(i,) for i in own])
+            return {"chats": self.db.execute("DELETE FROM history WHERE user_id = ?", (user_id,)).rowcount,
+                    "reminders": len(own),
+                    "entries": self.db.execute("DELETE FROM entries WHERE user_id = ?", (user_id,)).rowcount}
 
     # `due` is compared too: SQLite can give a new timer the ID of a deleted one.
     def postpone(self, timer: dict) -> bool:

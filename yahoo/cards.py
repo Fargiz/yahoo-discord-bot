@@ -16,7 +16,8 @@ def button(label: str, icon: str, style=discord.ButtonStyle.secondary, **more) -
 
 def box(title: str = "", text: str = "", *, fields=(), sections=(), footer: str = "", footer_id: int | None = None,
         thumbnail: str = "", buttons=()) -> ui.Container:
-    """`fields` are (name, value) pairs with a line each. `sections` are (heading, text) pairs with a divider above."""
+    """`fields` are (name, value) pairs with a line each. `sections` are (heading, text) pairs with a divider above.
+    `buttons` is one row, or a list of rows."""
     head = "\n".join(part for part in (f"## {title}" if title else "", text) if part)
     if fields:
         head += "\n" * bool(head) + "\n".join(f"**{name}** · {value}" for name, value in fields)
@@ -37,7 +38,8 @@ def box(title: str = "", text: str = "", *, fields=(), sections=(), footer: str 
         made.add_item(ui.TextDisplay(footer, id=footer_id))
     if buttons:
         made.add_item(ui.Separator())
-        made.add_item(ui.ActionRow(*buttons))
+        for row in buttons if isinstance(buttons[0], (list, tuple)) else [buttons]:
+            made.add_item(ui.ActionRow(*row))
     return made
 
 

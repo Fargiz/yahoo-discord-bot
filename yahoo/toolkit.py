@@ -344,6 +344,23 @@ class ConfirmView(discord.ui.LayoutView):
         await interaction.response.edit_message(view=self.closed())
 
 
+async def ask(client, message: discord.Message, question: str) -> ConfirmView:
+    """Asks whoever wrote the message to confirm something, and waits for it."""
+    view, spot = ConfirmView(message.author.id, question[:1900]), (message.channel.id, message.author.id)
+    client.questions[spot] = view
+    try:
+        prompt = await message.reply(view=view)
+        await view.wait()
+    finally:
+        del client.questions[spot]
+    if not view.pressed:
+        try:
+            await prompt.edit(view=view.closed())
+        except TROUBLE:
+            pass                # someone deleted the question
+    return view
+
+
 # ── Context: one command from one person ─────────────────────────────────────
 
 @dataclass
@@ -388,18 +405,7 @@ class Context:
         if self.by_hand:
             return
         self.touched = True     # never ask the same thing twice through another provider
-        view, spot = ConfirmView(self.author.id, question[:1900]), (self.message.channel.id, self.author.id)
-        self.client.questions[spot] = view
-        try:
-            prompt = await self.message.reply(view=view)
-            await view.wait()
-        finally:
-            del self.client.questions[spot]
-        if not view.pressed:
-            try:
-                await prompt.edit(view=view.closed())
-            except TROUBLE:
-                pass                # someone deleted the question
+        view = await ask(self.client, self.message, question)
         if view.answer:
             return
         why = "they said no" if view.answer is False else "nobody confirmed in time"

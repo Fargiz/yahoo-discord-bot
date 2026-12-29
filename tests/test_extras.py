@@ -193,8 +193,8 @@ def giveaway_id(world):
 
 async def test_giveaway_and_reroll(world):
     assert "giveaway #1" in await do(world, "start_giveaway", prize="Nitro", minutes=60)
-    assert world.did("PUT", "/reactions/")
-    card = giveaway_id(world)
+    assert not world.did("PUT", "/reactions/")
+    card = giveaway_id(world)                               # as on cards from before there was a button
     world.entrants = [BOT, OWNER, BOB]                      # Yahoo and the host can't win
     await time_passes(world)
     result = posts(world)[0]

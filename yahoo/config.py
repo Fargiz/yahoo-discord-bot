@@ -24,6 +24,10 @@ BOT_NAME = env("BOT_NAME", "Yahoo")
 TRIGGER_WORD = re.sub(r"^\W+|\W+$", "", BOT_NAME.lower())
 if len(TRIGGER_WORD) < 3:
     TRIGGER_WORD = BOT_NAME.lower()
+# Shown as buttons under "help" when they're set in .env
+LINKS = [(label, icon, env(name)) for label, icon, name in (
+    ("Support", "💬", "SUPPORT_URL"), ("Privacy", "🛡️", "PRIVACY_URL"), ("Terms", "📋", "TERMS_URL"))
+    if env(name).startswith("https://")]
 STATUS = f'say "{TRIGGER_WORD} help"'       # shown under its name
 HISTORY_TURNS = 20          # remembered messages per conversation
 CONTEXT_MESSAGES = 15       # recent channel messages shown to the AI for commands
@@ -45,6 +49,12 @@ RAID_QUIET_MINUTES = 15                     # between alerts for the same server
 REPORTS_PER_HOUR = 5        # per member
 REPORT_MUTE_MINUTES = 60    # what the mute button under a report does
 THANKS_SECONDS = 8          # how long the thanks for a report stays in the channel
+
+TICKETS_PER_HOUR = 3        # per member
+TICKET_STAFF = 20           # at most this many people are brought into a new ticket
+CHAT_LOG_SECONDS = 3        # deleted messages, joins and so on are collected this long for one card
+COUNT_SECONDS = 3           # how often a giveaway card can update how many joined
+ENTRIES_KEPT_DAYS = 30      # who joined a giveaway, for picking another winner afterwards
 
 WELCOMES_PER_MINUTE = 5     # past this it's probably a raid, so new members aren't welcomed
 MAX_SCHEDULED = 50          # reminders and giveaways waiting per server

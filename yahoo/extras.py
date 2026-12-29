@@ -1,5 +1,6 @@
 """Everyday extras: welcomes, automatic roles, reminders, polls, giveaways and "what did I miss?"."""
 
+import asyncio
 import datetime
 import logging
 import random
@@ -9,6 +10,7 @@ from collections import defaultdict, deque
 from zoneinfo import ZoneInfo
 
 import discord
+from discord import ui
 
 from . import cards, config
 from .actions import ROLE, check_runs_server, check_stays, minutes_text, risky, with_ping
@@ -273,6 +275,7 @@ async def cancel_scheduled(ctx: Context, number):
         try:
             channel = await awake(await ctx.channel(t["args"]["channel"]))
             card = await channel.fetch_message(int(t["args"]["message"]))
+            ctx.store.drop_entries(card.id)
             await card.edit(view=giveaway_card(t["args"]["prize"], "This giveaway was cancelled."))
         except (ToolError, *TROUBLE):
             pass                # the card is gone, and so is the giveaway
@@ -301,8 +304,61 @@ async def create_poll(ctx: Context, channel, question, options, hours=24, severa
     return f"started a poll in {channel.mention} for {minutes_text(hours * 60)}"
 
 
-def giveaway_card(prize: str, text: str) -> discord.ui.LayoutView:
-    return cards.card(f"{PARTY} {' '.join(prize.split())}", text, footer="Giveaway")
+def giveaway_card(prize: str, text: str, **more) -> discord.ui.LayoutView:
+    return cards.card(f"{PARTY} {' '.join(prize.split())}", text, footer="Giveaway", **more)
+
+
+JOINED = re.compile(r"(?m)^(\*\*Joined\*\* · )\d+$")
+
+
+class JoinButton(ui.DynamicItem[ui.Button], template=r"giveaway:join"):
+    """Joins the giveaway on its card, or leaves it again. Still works after a restart."""
+
+    counting: set[int] = set()      # cards about to show a new number
+
+    def __init__(self):
+        super().__init__(cards.button("Join", PARTY, discord.ButtonStyle.primary, custom_id="giveaway:join"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls()
+
+    async def callback(self, interaction):
+        card, store = interaction.message, interaction.client.store
+        running = next((t["args"] for t in store.scheduled(interaction.guild.id)
+                        if t["args"].get("message") == str(card.id)), None)
+        if not running:
+            said = "that one's over"
+        elif running["by"] == str(interaction.user.id):
+            said = "it's your own giveaway, so you can't win it"
+        elif store.enter(card.id, interaction.user.id):
+            said = "✅ you're in, good luck. press again to leave"
+        else:
+            said = "you're out. press again to get back in"
+        await interaction.response.send_message(view=cards.small(said), ephemeral=True)
+        if running and card.id not in self.counting:     # many people at once make one update
+            self.counting.add(card.id)
+            try:
+                await asyncio.sleep(config.COUNT_SECONDS)
+            finally:
+                self.counting.discard(card.id)
+            await self.show_count(interaction)
+
+    @staticmethod
+    async def show_count(interaction):
+        client, card = interaction.client, interaction.message
+        async with client.lock_for(card.id):
+            if not any(t["args"].get("message") == str(card.id) for t in client.store.scheduled(interaction.guild.id)):
+                return          # it ended meanwhile, and the card shows who won
+            view = ui.LayoutView.from_message(card, timeout=None)
+            for part in view.walk_children():
+                if isinstance(part, ui.TextDisplay):
+                    part.content = JOINED.sub(rf"\g<1>{len(client.store.entered(card.id))}", part.content)
+            view.stop()         # JoinButton answers the presses, this copy doesn't have to
+            try:
+                await card.edit(view=view)
+            except TROUBLE as e:
+                log.warning("couldn't update a giveaway card: %r", e)
 
 
 def giveaway_on(card: discord.Message) -> tuple[str, str] | None:
@@ -321,30 +377,23 @@ async def awake(channel):
     return channel
 
 
-@tool("Start a giveaway. People join by reacting, and Yahoo picks the winners at random when it ends.",
+@tool("Start a giveaway. People join with a button, and Yahoo picks the winners at random when it ends.",
       {"prize": text("What they can win"), "minutes": MINUTES, "when": WHEN,
        "winners": number("How many winners, 1 to 20. Default 1.")},
       required=["prize"], in_channel=True,
-      perms=["view_channel", "send_messages", "add_reactions", "read_message_history"])
+      perms=["view_channel", "send_messages", "read_message_history"])
 async def start_giveaway(ctx: Context, channel, prize, minutes=None, when=None, winners=1):
     if not 1 <= winners <= 20:
         raise ToolError("1 to 20 winners")
     due = due_time(ctx, minutes, when)
     n = add_scheduled(ctx, due, "finish_giveaway", {
         "prize": prize[:200], "channel": str(channel.id), "message": "0", "winners": winners, "by": str(ctx.author.id)})
-    card = None
     try:
         card = await channel.send(view=giveaway_card(
-            prize[:200], f"React with {PARTY} to join.\n**Winners** · {winners}\n**Ends** · <t:{due}:R>\n"
-                         f"**Hosted by** · {ctx.author.mention}"))
-        await card.add_reaction(PARTY)
+            prize[:200], f"**Joined** · 0\n**Winners** · {winners}\n**Ends** · <t:{due}:R>\n"
+                         f"**Hosted by** · {ctx.author.mention}", buttons=[JoinButton()]))
     except Exception:       # half a giveaway is no giveaway
         ctx.store.set_timer(ctx.guild.id, f"later:{n}", None)
-        if card:
-            try:
-                await card.delete()
-            except TROUBLE:
-                pass
         raise
     add_scheduled(ctx, due, "finish_giveaway", {
         "prize": prize[:200], "channel": str(channel.id), "message": str(card.id), "winners": winners,
@@ -359,7 +408,10 @@ def ids_in(said: str) -> list[int]:
 
 async def draw(ctx: Context, card: discord.Message, count: int, skip: set[int]) -> list[discord.Member]:
     party = discord.utils.get(card.reactions, emoji=PARTY)
-    entered = [ctx.guild.get_member(u.id) async for u in party.users(limit=None)] if party else []
+    ids = set(ctx.store.entered(card.id))
+    if party and party.me:      # cards from before there was a button
+        ids |= {u.id async for u in party.users(limit=None)}
+    entered = [ctx.guild.get_member(i) for i in sorted(ids)]
     entered = [m for m in entered if m and not m.bot and m.id not in skip | {ctx.client.user.id}]
     return random.SystemRandom().sample(entered, min(count, len(entered)))
 

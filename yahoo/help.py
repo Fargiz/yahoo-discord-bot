@@ -28,12 +28,13 @@ SECTIONS = [
     ("🎭 Roles", "give, take, promote, demote, move up or down, create, edit, delete",
      ["give bob the VIP role for a week", "promote bob", "move the VIP role above Member"],
      "give_role take_role promote_member move_role create_role edit_role delete_role", False),
-    ("🎉 Community", "polls, giveaways, reminders, scheduled messages, welcomes, roles for new members",
+    ("🎉 Community", "polls, giveaways, reminders, scheduled messages, welcomes, role buttons, tickets",
      ["make a poll: movie night, Dune or Up?", "do a Nitro giveaway for 2 days",
       "remind me in 20 min to check the oven", "what's scheduled?", "cancel number 2",
-      "welcome new people in #general", "give everyone who joins the Member role"],
+      "welcome new people in #general", "give everyone who joins the Member role",
+      "make a card to pick Gamer, Artist or Music", "set up tickets in #support"],
      "create_poll start_giveaway end_giveaway reroll_giveaway schedule_message list_scheduled cancel_scheduled "
-     "set_welcome set_auto_role", False),
+     "set_welcome set_auto_role post_role_card set_tickets", False),
     ("🧠 Memory", "things about this server that anyone can ask me",
      ["remember movie night is Friday at 9", "when's movie night?", "forget the movie night thing"],
      "remember_fact forget_fact", False),
@@ -45,10 +46,12 @@ SECTIONS = [
      "set_automod ignore_channel set_warning_step", True),
     ("⚙️ Setup", "who I listen to, ranks, log channel, channels where I always reply",
      ["setup (a card with menus, and what's in my way)", "take commands from the Mod role",
-      "set the ranks to Member, Helper, Mod", "log everything in #mod-log", "reply to everything in #bot-chat"],
-     "trust_role set_rank_ladder set_log_channel set_always_on", True),
-    ("↩️ Good to know", "undo, settings, pausing invites, timezone, forgetting a chat",
-     ["undo that", "show your settings", "pause invites for an hour", "our timezone is London time", "forget this chat"],
+      "set the ranks to Member, Helper, Mod", "log everything in #mod-log",
+      "also log deleted messages and who joins", "reply to everything in #bot-chat"],
+     "trust_role set_rank_ladder set_log_channel set_chat_log set_always_on", True),
+    ("↩️ Good to know", "undo, settings, pausing invites, timezone, forgetting a chat, your data",
+     ["undo that", "show your settings", "pause invites for an hour", "our timezone is London time", "forget this chat",
+      "delete my data (what I saved about you, everyone can do that)"],
      "undo_last show_settings pause_invites set_timezone forget_chat", False),
 ]
 
@@ -109,6 +112,10 @@ def card_for(client, who: discord.User | discord.Member, shown: int | None = Non
     return card(staff, owner, in_server, client.user.display_avatar.url, who.id, shown)
 
 
+def links() -> list[ui.Button]:
+    return [cards.button(label, icon, url=url) for label, icon, url in config.LINKS]
+
+
 def card(staff: bool, owner: bool, in_server: bool, picture: str = "", by: int = 0, shown: int | None = None) -> ui.LayoutView:
     title = f"🔮 What {NAME} can do"
     if not staff:
@@ -118,12 +125,12 @@ def card(staff: bool, owner: bool, in_server: bool, picture: str = "", by: int =
                    "Running the server is only for its staff.\n\n"
                    f"Did someone cross a line? Reply to their message with this, and the staff gets it:\n"
                    f"{to_copy('report this')}",
-            footer=f"Say \"{CALL} help\" to see this again", thumbnail=picture)
-    menu = [HelpMenu(by, owner, shown)]
+            footer=f"To delete what I saved about you, say \"{CALL} delete my data\"", thumbnail=picture, buttons=links())
+    rows = [[HelpMenu(by, owner, shown)], *([links()] if config.LINKS else [])]
     if shown is not None and (owner or not SECTIONS[shown][4]):
         heading, covers, examples, _, _ = SECTIONS[shown]
         return cards.card(heading, f"{covers}\n" + "\n".join(map(to_copy, examples)),
-                          footer="Only examples. Say it your way.", buttons=menu)
+                          footer="Only examples. Say it your way.", buttons=rows)
     return cards.card(
         title, f"No commands to memorize. Start with **{CALL}** and say it your way. "
                "Pick a topic below for examples you can copy."
@@ -131,4 +138,4 @@ def card(staff: bool, owner: bool, in_server: bool, picture: str = "", by: int =
         sections=[("", "\n".join(f"**{heading}**\n{covers}" for heading, covers, _, _, owner_only in SECTIONS
                                  if owner or not owner_only))],
         footer="You can only do what your own Discord permissions allow. Risky things ask first.", thumbnail=picture,
-        buttons=menu)
+        buttons=rows)

@@ -4,6 +4,8 @@
 
 A Discord bot you talk to like a person. No slash commands.
 
+[Website](https://yahoo-bot.netlify.app) · [Support server](https://discord.gg/rRzhp3r4vb) · [Privacy](https://yahoo-bot.netlify.app/privacy/) · [Terms](https://yahoo-bot.netlify.app/terms/)
+
 ![Example chat: Sam replies "yahoo delete that and mute him for an hour" to a scam message. Yahoo does both and lists what it did. Then Sam says "yahoo unmute alex, he got hacked" and Yahoo does it.](docs/demo.gif)
 
 More things you can say:
@@ -27,6 +29,7 @@ You need Python 3.10 or newer, a Discord account and at least one AI key.
   - For people: Moderate Members, Kick Members, Ban Members, Manage Nicknames, Move Members
   - For messages: Manage Messages, Pin Messages, Create Polls, Mention Everyone
   - For the server: Manage Roles, Manage Channels, Manage Server, View Audit Log
+  - For tickets: Create Private Threads, and Manage Threads so that closed ones are locked
   - To lock threads and voice channels too: Create Public Threads, Create Private Threads, Connect
 - Open the link it makes to invite the bot to your server.
 
@@ -87,7 +90,7 @@ its memory in `/var/lib/yahoo`. To see what it's doing: `journalctl -u yahoo -n 
 It looks after itself there:
 
 - A copy of its memory is saved every day in `/var/lib/yahoo/backups`, and the last 7 are kept. They're on the
-  same server, so download one now and then.
+  same server, so also keep one elsewhere: `ops\fetch_backup.ps1 -Daily` copies the newest to your Windows PC every day.
 - You get a DM if it goes offline for 5 minutes or every AI keeps failing, and another when it's back.
   If the whole server goes down, no DM can be sent.
 
@@ -104,6 +107,9 @@ Don't run the same bot token in two places, or every command happens twice.
 - `yahoo set the ranks to Member, Helper, Mod` (lowest first), so promote and demote work
 - `yahoo our timezone is London time`, so "Friday at 8" means your Friday at 8
 - `yahoo give everyone who joins the Member role`
+- `yahoo make a card to pick Gamer, Artist or Music`: people press a button to get the role
+- `yahoo set up tickets in #support`: a button opens a private thread with the staff
+- `yahoo also log deleted messages and who joins`, once you have a private log channel
 - `yahoo ignore #partners for automod`, and `yahoo mute people for a day at 5 warnings`
 
 ## What it can do
@@ -114,13 +120,22 @@ Don't run the same bot token in two places, or every command happens twice.
 | Messages | delete one, delete many (by person or text), pin, unpin, post, ping everyone |
 | Channels | lock, unlock, slowmode, rename, topic, create, delete, make private ("only for staff", "only for me and bob") or public |
 | Roles | give, take, promote, demote, move up/down, create, edit, delete |
-| Community | welcome messages, roles for new members, reminders and scheduled or repeating messages, polls, giveaways, "what did I miss?" |
+| Community | welcome messages, roles for new members, cards to pick your own roles, tickets, reminders and scheduled or repeating messages, polls, giveaways, "what did I miss?" |
 | Memory | remember things about your server, so anyone can ask about them, and forget them again |
 | By itself, if you turn it on | delete spam, scam links and invites, mute repeat offenders, warn you about raids, mute after too many warnings |
-| Itself | setup card, trusted roles, log channel, always-on channels, forget a chat |
+| Itself | setup card, trusted roles, log channel, fuller log (deleted and edited messages, joins, leaves), always-on channels, forget a chat |
 
 **Reports:** anyone can reply `yahoo report this` to a bad message. It lands in the log channel with buttons to delete it,
 mute whoever wrote it, or ignore it. The request is removed from the chat, so nobody there sees who reported it.
+
+**Tickets:** the button opens a private thread that only that member and the staff can see. "Staff" is everyone with a role
+you trusted (`yahoo setup`), and admins. Closing it locks the thread (with the "Manage Threads" permission),
+and it can still be read.
+
+**Fuller log:** off until you turn it on. It leaves out private channels, and it stops if ordinary members can see the log
+channel. Yahoo only knows messages it saw since it last started.
+
+**Your data:** anyone can say `yahoo delete my data` to have their chats, own reminders and giveaway entries deleted.
 
 **Time limits:** bans, locks, slowmode and given roles can end by themselves ("give her VIP for a week").
 They survive a restart. If Yahoo was off when one ended, it catches up on the next start.
@@ -144,7 +159,7 @@ deleted things can't come back.
 
 ## Changing things
 
-- Name and keys: `.env`
+- Name, keys, and the support, privacy and terms links under `yahoo help`: `.env`
 - Personality, status, limits and AI providers: `yahoo/config.py`
 - A new action: add a function to `yahoo/actions.py`, and its name to `yahoo/help.py`
 - Tests: `pip install -r requirements.txt pytest pytest-asyncio`, then `python -m pytest`.

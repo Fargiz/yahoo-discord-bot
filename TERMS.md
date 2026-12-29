@@ -1,6 +1,6 @@
 # Yahoo: Terms of Service
 
-Last updated: 28 December 2026
+Last updated: 29 December 2026
 
 These terms cover the Discord bot **yahoo#4470** ("the bot"), run by Fargiz. It's a hobby project and isn't
 connected to Yahoo Inc. or Discord Inc. If you add the bot to a server or talk to it, you agree to these terms.
@@ -29,7 +29,7 @@ If you don't agree, don't use it and remove it from your server.
 
 **Changes and contact**
 
-These terms can change, and the date above shows the latest version. Questions:
-[open an issue](https://github.com/Fargiz/yahoo-discord-bot/issues). Issues are public, so leave out private details.
+These terms can change, and the date above shows the latest version. Questions: ask in the
+[support server](https://discord.gg/rRzhp3r4vb) or [open an issue](https://github.com/Fargiz/yahoo-discord-bot/issues). Both are public, so leave out private details.
 
 The source code has its own [MIT license](LICENSE). Copies of the bot run by other people aren't covered by these terms.

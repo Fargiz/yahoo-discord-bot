@@ -213,6 +213,9 @@ class World:
             return user(OUTSIDER, "gone")
         if path == "/users/@me/channels":
             return {"id": "900000000000000000", "type": 1, "recipients": [user(int(body["recipient_id"]), "x")]}
+        if route.method == "PATCH" and "/messages/" in path and (card := self.stored.get(path.rsplit("/", 1)[1])) \
+                and "content" in card and body and "components" in body:
+            return json.loads(json.dumps(self.keep(card, {"flags": card.get("flags"), **body})))
         if route.method in ("POST", "PATCH") and "/messages" in path and "bulk" not in path:
             return self.keep(message(now_id(bump=len(self.stored)), BOT, (body or {}).get("content") or "",
                                      cid=int(path.split("/")[2])), body or {})
@@ -229,6 +232,11 @@ class World:
             return []
         if route.method == "PATCH" and "/roles/" in path:
             return role("x", int(path.rsplit("/", 1)[1]), 1, P.none())
+        if route.method == "POST" and path.endswith("/threads"):
+            made = thread(now_id(bump=len(self.asleep)), body["name"], body["type"])
+            self.asleep[int(made["id"])] = made
+            self.guild._add_thread(discord.Thread(guild=self.guild, state=self.bot._connection, data=made))
+            return made
         if path.endswith("/incident-actions"):
             return body
         if route.method == "PATCH" and path == f"/guilds/{GUILD}":
@@ -300,7 +308,7 @@ class World:
         self.requests.clear()
         self.told.clear()
         part = next(p for p in parts_of(card["components"]) if p.get("custom_id", "").startswith(start))
-        where, who = self.guild.get_channel(int(card["channel_id"])), self.guild.get_member(uid)
+        where, who = self.guild.get_channel_or_thread(int(card["channel_id"])), self.guild.get_member(uid)
         data = {"custom_id": part["custom_id"], "component_type": part["type"]}
         if part["type"] != 2:
             data["values"] = [str(p) for p in picked]
@@ -312,6 +320,7 @@ class World:
             "id": str(now_id()), "application_id": str(BOT), "type": 3, "token": card["id"], "version": 1,
             "guild_id": str(GUILD), "channel": channel(where.id, where.name, 0), "message": json.loads(json.dumps(card)),
             "member": {**member(uid), "permissions": str(where.permissions_for(who).value)},
+            "app_permissions": str(where.permissions_for(self.guild.me).value),
             "attachment_size_limit": 10**7, "data": data})
         while running := list(self.bot._connection._view_store._ViewStore__tasks):
             await asyncio.gather(*running)
@@ -323,6 +332,8 @@ class World:
             payload = json.loads(next(p["value"] for p in multipart if p["name"] == "payload_json"))
         if path.startswith("/interactions/"):
             self.told += [said_in(payload["data"])] if payload["type"] == 4 else []
+            if payload["type"] == 7:        # the card itself changes
+                self.keep(self.stored[path.split("/")[3]], {"flags": 1 << 15, **payload["data"]})
             return {"interaction": {"id": "1", "type": 3}}
         if route.method == "POST":
             assert payload["flags"] & 64, "everyone can see it"
