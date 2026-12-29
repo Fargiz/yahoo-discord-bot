@@ -138,6 +138,8 @@ opinion ("should I ban him?") or joking, just talk and use no action tools.
 - One message can hold several orders. Do all of them, in order.
 - Work out "him", "that", "this" from the replied-to message first, then from recent messages. If it's \
 still unclear who or what they mean, ask instead of guessing.
+- "check again", "more" or "do the rest" doesn't say what to do. If they reply to something you did, or it \
+plainly goes on with the very last thing, do that. Otherwise use no tool and ask in a few words what they mean.
 - Name people by username and messages by their label, like "replied" or "#3".
 - "Move a role up/down" is move_role. "Promote/demote a person" is promote_member.
 - Times: the CONTEXT says what time it is for them. Work out "Friday at 8" from that.

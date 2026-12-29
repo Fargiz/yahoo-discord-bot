@@ -9,7 +9,7 @@ from conftest import (BOB, BOBBY, BOT, GENERAL, GUILD, MOD, NEWS, OUTSIDER, OWNE
 from test_extras import do
 from yahoo import config
 from yahoo.actions import reordered
-from yahoo.toolkit import TOOLS, ConfirmView, yes_or_no
+from yahoo.toolkit import TOOLS, ConfirmView, is_vague, words_of, yes_or_no
 
 
 async def test_mute_him_from_reply(world):
@@ -359,3 +359,42 @@ async def test_an_old_order_that_failed_does_not_look_like_the_newest_one(world)
     assert [m["content"] for m in past] == ["olivia: nice", "yep"]
     before = now["content"]
     assert before.index("set up tickets here → nothing done, you said: That didn't work.") < before.index("→ deleted 5 messages")
+
+
+@pytest.mark.parametrize("said, vague", [
+    ("yahoo check again", True), ("check again", True), ("still few are left", True), ("yahoo do the rest please", True),
+    ("yahoo again", True), ("yahoo try again", True), ("yahoo a few more", True),
+    ("yahoo lock it again", False), ("yahoo delete the rest", False), ("yahoo mute bob again", False),
+    ("yahoo him too", False), ("yahoo yes", False), ("yahoo do it", False), ("yahoo undo that", False), ("yahoo", False)])
+def test_vague_messages(said, vague):
+    assert is_vague(words_of(said)) is vague
+
+
+async def test_a_vague_message_changes_nothing_without_a_yes(world):
+    world.answer = False
+    out = await world.says(OWNER, "yahoo check again", [("lock_channel", {})], "ok")
+    assert world.asked == [OWNER] and "not done" in out
+    assert not [r for r in world.requests if r[0] in ("PUT", "PATCH", "DELETE") and "/permissions" in r[1]]
+    world.answer = True
+    assert "✓ locked" in await world.says(OWNER, "yahoo check again", [("lock_channel", {})], "ok")
+
+
+async def test_the_question_says_what_would_happen(world):
+    await world.says(OWNER, "yahoo do the rest", [("set_slowmode", {"seconds": 45})], "ok")
+    question = world.text_of(next(c for c in world.cards() if "is this what you mean" in world.text_of(c)))
+    assert "is this what you mean?" in question and "**seconds** · 45" in question and "**channel** · general" in question
+
+
+async def test_a_vague_message_never_deletes_without_a_yes(world):
+    for n in range(3):
+        old = message(now_id(60 + n), BOB, f"n{n}")
+        world.stored[old["id"]] = {**old, "components": []}
+    world.past = [message(now_id(60 + n), BOB, f"n{n}") for n in range(3)]
+    world.answer = False
+    await world.says(OWNER, "yahoo check again", [("delete_messages", {"count": 50})], "ok")
+    assert world.asked == [OWNER] and not world.did("POST", "/bulk-delete")
+
+
+async def test_a_clear_message_is_not_asked_about(world):
+    await world.says(OWNER, "yahoo lock it again", [("lock_channel", {})], "ok")
+    assert not world.asked

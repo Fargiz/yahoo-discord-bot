@@ -356,7 +356,7 @@ async def delete_messages(ctx: Context, channel, count, from_member=None, contai
             break
     if not found:
         raise ToolError("found no matching messages from the last 14 days")
-    if len(found) > config.PURGE_CONFIRM_ABOVE:
+    if ctx.vague or len(found) > config.PURGE_CONFIRM_ABOVE:
         await ctx.confirm(f"delete **{len(found)}** messages in {channel.mention}?")
     for i in range(0, len(found), 100):
         ctx.touched = True

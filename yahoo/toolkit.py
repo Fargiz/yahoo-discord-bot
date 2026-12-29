@@ -207,7 +207,15 @@ ORDERS = frozenset(words_of("""
 CLAIMS = frozenset(words_of("""
     muted unmuted timed kicked banned unbanned warned deleted purged locked unlocked pinned unpinned renamed promoted
     demoted announced posted scheduled undid undone done gone cleared removed sent"""))
+# "check again", "do the rest": they point at something said before, and the AI may pick the wrong thing
+REPEATS = frozenset(words_of("""
+    again rest left remaining more another continue redo repeat retry try same few check finish keep going other everything"""))
 QUESTIONS = frozenset(words_of("who what when where why which how did does should"))
+
+
+def is_vague(asked: list[str]) -> bool:
+    """Nothing in the message says what to do, only that it's more of something. "lock it again" says it."""
+    return bool(REPEATS & set(asked)) and set(asked) <= REPEATS | SMALL_WORDS | set(words_of(config.TRIGGER_WORD))
 
 
 # ── Name matching ────────────────────────────────────────────────────────────
@@ -375,6 +383,7 @@ class Context:
     system: bool = False                    # a timer finishing something that was approved earlier
     by_hand: bool = False                   # they pressed a button or used a menu, so no AI could get it wrong
     read_only: bool = False                 # set after reading a lot of other people's messages
+    vague: bool = False                     # their message doesn't say what to do
     runner: object = None
 
     @property
@@ -566,6 +575,7 @@ class ToolRunner:
         self.declined: list[str] = []   # why something they had to confirm wasn't done
         self.replies: list[str] = []    # what the AI wants to say about each action that worked
         self.asked = words_of(asked)    # the request, and the words in it that ask for nothing more
+        ctx.vague = is_vague(self.asked)
         self.covered = SMALL_WORDS | set(words_of(config.TRIGGER_WORD))
         self.channel = None             # where the last call took place
         self.try_again = False          # it failed because of trouble that passes
@@ -601,9 +611,11 @@ class ToolRunner:
             if tool.in_channel:
                 channel = self.channel = await ctx.channel(args.pop("channel", None))
                 ctx.check_perms(tool.perms, channel)
+                await self.check_meant(tool, {**args, "channel": channel.name})
                 result = await self.execute(tool, ctx, channel, **args)
             else:
                 ctx.check_perms(tool.perms)
+                await self.check_meant(tool, args)
                 result = await self.execute(tool, ctx, **args)
         except ToolError as e:
             return f"ERROR: {e}"
@@ -632,6 +644,17 @@ class ToolRunner:
             self.covered |= set(words_of(" ".join(about))) - NEVER_COVERED
             self.covered |= set(words_of(" ".join(map(str, given.values()))))
         return result
+
+    async def check_meant(self, tool, args: dict):
+        """After a vague message, they see what the AI took it for before it happens.
+        delete_messages asks by itself, because it knows how many there are."""
+        ctx = self.ctx
+        if not (tool.acts and ctx.vague) or ctx.system or ctx.undoing or tool.name == "delete_messages":
+            return
+        given = "\n".join(f"- **{k.replace('_', ' ')}** · {safe(' '.join(str(v).split())[:200])}"
+                          for k, v in args.items() if v is not None)
+        await ctx.confirm(f"you didn't say what to do, so is this what you mean?\n"
+                          f"**{tool.description.split('. ')[0].rstrip('.')}**\n{given}")
 
     @property
     def said(self) -> str:

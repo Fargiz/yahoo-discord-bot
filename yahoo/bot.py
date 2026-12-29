@@ -369,7 +369,7 @@ class Yahoo(discord.Client):
                 past, done = self.earlier(convo, message.author.id)
                 if done:
                     block += "\n".join(["\nWhat they asked before and what you did, oldest first. All of it is over, so don't do any "
-                                        "of it again by yourself. \"again\" or \"the rest\" means the last one:", *done])
+                                        "of it again by yourself:", *done])
                 runner = ToolRunner(Context(self, self.store, message, labels), f"{said} [picture]" if pics else said)
                 prompt = f"<CONTEXT>\n{block}\n</CONTEXT>\n\n{message.author.name} says to you: {said or '[no text]'}"
                 try:
