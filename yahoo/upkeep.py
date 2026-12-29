@@ -6,7 +6,7 @@ import os
 import socket
 import time
 
-import discord
+from discord import ui
 
 from . import cards, config
 from .ai import AllProvidersFailed
@@ -69,10 +69,10 @@ class Upkeep:
         else:
             await self.ai_worked()
 
-    async def tell_owner(self, card: dict) -> bool:
+    async def tell_owner(self, card: ui.LayoutView) -> bool:
         try:
             owner = self.bot.get_user(config.OWNER_ID) or await self.bot.fetch_user(config.OWNER_ID)
-            await owner.send(embed=discord.Embed.from_dict(card))
+            await owner.send(view=card)
             return True
         except TROUBLE as e:
             log.warning("couldn't DM the owner: %r", e)

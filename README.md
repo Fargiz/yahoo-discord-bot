@@ -23,7 +23,7 @@ You need Python 3.10 or newer, a Discord account and at least one AI key.
 - Open the [Developer Portal](https://discord.com/developers/applications), press **New Application** and name it.
 - Under **Bot**, turn on **Server Members Intent** and **Message Content Intent**. Press **Reset Token** and copy the token.
 - Under **OAuth2 > URL Generator**, tick `bot`, then the permissions for what it should do. It can't do more than you tick.
-  - To talk: View Channels, Send Messages, Send Messages in Threads, Embed Links, Add Reactions, Read Message History
+  - To talk: View Channels, Send Messages, Send Messages in Threads, Add Reactions, Read Message History
   - For people: Moderate Members, Kick Members, Ban Members, Manage Nicknames, Move Members
   - For messages: Manage Messages, Pin Messages, Create Polls, Mention Everyone
   - For the server: Manage Roles, Manage Channels, Manage Server, View Audit Log
@@ -65,6 +65,11 @@ python3 -m venv .venv
 ```
 
 **5. Move its role up.** In **Server Settings > Roles**, drag the bot's role above every role it should manage.
+
+Its emojis need nothing from you: it uploads them to your bot on the first start. To draw your own, change
+`make_emojis.py` and run it (needs `pip install pillow`).
+
+![Yahoo's emojis](docs/emojis.png)
 
 ## Running it 24/7 on a Linux server
 

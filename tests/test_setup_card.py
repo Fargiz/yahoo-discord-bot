@@ -139,7 +139,7 @@ async def test_done_closes_it(world):
     card = await opened(world)
     await world.press(OWNER, card, "setup:done")
     assert not [p for p in parts_of(card["components"]) if "custom_id" in p]
-    assert f"**📋 Log channel:** <#{NEWS}>" in world.text_of(card)
+    assert f"**📋 Log channel** · <#{NEWS}>" in world.text_of(card)
 
 
 async def test_undo_takes_back_what_the_card_did(world):

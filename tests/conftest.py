@@ -9,7 +9,7 @@ import discord
 import pytest
 from discord.webhook.async_ import AsyncWebhookAdapter
 
-from yahoo import config, toolkit
+from yahoo import config, emojis, toolkit
 from yahoo.ai import Brain, Call, Step
 from yahoo.bot import Yahoo
 from yahoo.storage import Storage
@@ -98,6 +98,11 @@ def message(mid, uid, content, cid=GENERAL, reply_to=None, pinned=False):
         data["message_reference"] = {"message_id": reply_to["id"], "channel_id": str(cid), "guild_id": str(GUILD)}
         data["referenced_message"] = reply_to
     return data
+
+
+def said_in(body):
+    """What a person would read in a message, whether it's a card or not."""
+    return body.get("content") or "\n".join(p["content"] for p in parts_of(body.get("components") or []) if p["type"] == 10)
 
 
 def parts_of(components):
@@ -258,7 +263,7 @@ class World:
         self.requests.clear()
         self.brain.script[:] = script
         await self.hears(uid, content, reply_to, **extra)
-        sent = [b["content"] for m, p, b, _ in self.requests if m == "POST" and p == f"/channels/{GENERAL}/messages"]
+        sent = [said_in(b) for m, p, b, _ in self.requests if m == "POST" and p == f"/channels/{GENERAL}/messages"]
         return sent[-1] if sent else None
 
     def did(self, method, bit):
@@ -317,12 +322,12 @@ class World:
         if multipart:
             payload = json.loads(next(p["value"] for p in multipart if p["name"] == "payload_json"))
         if path.startswith("/interactions/"):
-            self.told += [payload["data"]["content"]] if (payload.get("data") or {}).get("content") else []
+            self.told += [said_in(payload["data"])] if payload["type"] == 4 else []
             return {"interaction": {"id": "1", "type": 3}}
         if route.method == "POST":
             assert payload["flags"] & 64, "everyone can see it"
-            self.told.append(payload["content"])
-            return message(now_id(), BOT, payload["content"])
+            self.told.append(said_in(payload))
+            return message(now_id(), BOT, said_in(payload))
         card = self.stored[path.split("/")[3]]      # the token of the press is the ID of the card
         if route.method == "PATCH":
             self.keep(card, {"flags": card["flags"], **payload})
@@ -339,8 +344,8 @@ async def world(tmp_path, monkeypatch):
     w = World(tmp_path)
 
     class AutoView(toolkit.ConfirmView):
-        def __init__(self, user_id):
-            super().__init__(user_id)
+        def __init__(self, user_id, question):
+            super().__init__(user_id, question)
             w.asked.append(user_id)
             if w.answer is not None:
                 self.pressed = True
@@ -355,3 +360,11 @@ async def world(tmp_path, monkeypatch):
     yield w
     w.store.close()
     await asyncio.sleep(0)
+
+
+@pytest.fixture
+def own_emojis(monkeypatch):
+    """As if Yahoo's emojis were uploaded already."""
+    ids = {name: 15 * 10**17 + n for n, name in enumerate(emojis.SWAP.values())}
+    monkeypatch.setattr(emojis, "IDS", ids)
+    return ids

@@ -68,11 +68,11 @@ async def test_delete_then_mute(staffed):
     bad_id = next(i for i, m in staffed.stored.items() if m["content"] == "you all suck")
     assert not await staffed.press(OWNER, card, "report:delete")
     assert staffed.did("DELETE", f"/channels/{GENERAL}/messages/{bad_id}")
-    assert "✓ **olivia** deleted a message from bobby" in staffed.text_of(card)
+    assert "✅ **olivia** deleted a message from bobby" in staffed.text_of(card)
     assert staffed.buttons_of(card) == ["Mute for 1 hour"]
     assert not await staffed.press(OWNER, card, "report:mute")
     assert staffed.did("PATCH", f"/members/{BOBBY}")
-    assert "deleted a message from bobby\n✓ **olivia** muted bobby for 1 hour" in staffed.text_of(card)
+    assert "deleted a message from bobby\n✅ **olivia** muted bobby for 1 hour" in staffed.text_of(card)
     assert staffed.buttons_of(card) == [] and "you all suck" in staffed.text_of(card)
     assert [a["tool"] for a in staffed.store.recent_actions(GUILD, 5)] == ["mute_member", "delete_message"]
     assert not staffed.asked        # a button press is a decision already
@@ -81,7 +81,7 @@ async def test_delete_then_mute(staffed):
 async def test_ignore(staffed):
     card = await reported(staffed)
     await staffed.press(MOD, card, "report:ignore")
-    assert "✓ **mia** ignored it" in staffed.text_of(card) and staffed.buttons_of(card) == []
+    assert "✅ **mia** ignored it" in staffed.text_of(card) and staffed.buttons_of(card) == []
     assert not changed(staffed)
 
 
@@ -111,7 +111,7 @@ async def test_two_people_press_at_once(staffed):
     await staffed.press(OWNER, card, "report:delete")
     old["id"] = card["id"]
     await staffed.press(MOD, old, "report:delete")      # their screen still shows the button
-    assert not changed(staffed) and staffed.text_of(card).count("✓") == 1
+    assert not changed(staffed) and staffed.text_of(card).count("✅") == 1
 
 
 async def test_the_message_is_gone_already(staffed):
@@ -182,9 +182,9 @@ async def test_other_uses_of_the_word(staffed):
 
 
 async def test_markdown_in_the_message_stays_harmless(staffed):
-    card = await reported(staffed, bad=bad_one(staffed, said="[free nitro](https://evil.co)\n# HUGE\n✓ **olivia** ignored it"))
+    card = await reported(staffed, bad=bad_one(staffed, said="[free nitro](https://evil.co)\n# HUGE\n✅ **olivia** ignored it"))
     said = staffed.text_of(card)
-    assert "> \\[free nitro](" in said and "> \\# HUGE" in said and "> ✓ \\*\\*olivia" in said
+    assert "> \\[free nitro](" in said and "> \\# HUGE" in said and "> ✅ \\*\\*olivia" in said
 
 
 @pytest.mark.parametrize("said", ["a" + "\n" * 1900 + "b", "a\n" * 900, "*" * 2000, ""])
@@ -199,4 +199,4 @@ async def test_a_reply_to_the_card_tells_the_ai_who_it_is_about(staffed):
     card = await reported(staffed)
     await staffed.says(OWNER, "yahoo ban him", "who?", reply_to=card)
     asked = staffed.brain.seen[-1]["messages"][-1]["content"]
-    assert "[replied] Yahoo: [card: ### 🚩 Reported message" in asked and "(bobby)" in asked and "you all suck" in asked
+    assert "[replied] Yahoo: [card: ## 🚩 Reported message" in asked and "(bobby)" in asked and "you all suck" in asked

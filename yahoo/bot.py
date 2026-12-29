@@ -11,7 +11,7 @@ from weakref import WeakValueDictionary
 import discord
 
 from . import actions  # noqa: F401  (registers the tools)
-from . import config, extras, memory, setup_card
+from . import config, emojis, extras, memory, setup_card
 from . import help as helping
 from .ai import AllProvidersFailed, Brain
 from .automod import AutoMod
@@ -56,7 +56,7 @@ class Yahoo(discord.Client):
         self.automod = AutoMod(self)
         self.greeter = extras.Greeter(self)
         self.reports = Reports(self)
-        self.add_dynamic_items(setup_card.SetupItem, ReportButton)      # also on cards from before a restart
+        self.add_dynamic_items(helping.HelpMenu, setup_card.SetupItem, ReportButton)      # also on cards from before a restart
         self.tasks: list[asyncio.Task] = []
 
     def lock_for(self, key) -> asyncio.Lock:
@@ -64,7 +64,8 @@ class Yahoo(discord.Client):
 
     async def setup_hook(self):
         await self.brain.start()
-        self.tasks = [asyncio.create_task(self.timer_loop()), asyncio.create_task(self.upkeep.loop())]
+        self.tasks = [asyncio.create_task(self.timer_loop()), asyncio.create_task(self.upkeep.loop()),
+                      asyncio.create_task(emojis.upload(self))]
 
     async def close(self):
         for task in self.tasks:
@@ -222,7 +223,7 @@ class Yahoo(discord.Client):
                 log.info("chat limit reached (%s) in %s", busy, message.guild or "DMs")
                 if self.is_called(message):
                     try:        # a reaction, so the limit itself can't be used to make it spam
-                        await message.add_reaction("😴" if busy == "today" else "⏳")
+                        await message.add_reaction(emojis.emoji("😴" if busy == "today" else "⏳"))
                     except TROUBLE:
                         pass
                 return
@@ -310,13 +311,8 @@ class Yahoo(discord.Client):
                 lines.append(f"[#{i}] {describe(m)}")
         return "\n".join(lines)
 
-    async def show_help(self, message: discord.Message, mod: bool):
-        owner = message.author.id == config.OWNER_ID
-        card = helping.card(mod or owner, owner, message.guild is not None)
-        if message.guild and not message.channel.permissions_for(message.guild.me).embed_links:
-            await message.reply(helping.as_text(card))
-            return
-        await message.reply(embed=card.set_thumbnail(url=self.user.display_avatar.url))
+    async def show_help(self, message: discord.Message, _mod: bool):
+        await message.reply(view=helping.card_for(self, message.author))
 
     async def show_setup(self, message: discord.Message, mod: bool):
         if not message.guild:

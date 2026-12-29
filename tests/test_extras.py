@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 import discord
 import pytest
 
-from conftest import ADMIN, BOB, BOBBY, BOT, GENERAL, GUILD, MOD, NEWS, OWNER, R, message, now_id
+from conftest import ADMIN, BOB, BOBBY, BOT, GENERAL, GUILD, MOD, NEWS, OWNER, R, message, now_id, said_in
 from yahoo import config, extras
 
 LONDON = ZoneInfo("Europe/London")
@@ -102,7 +102,7 @@ async def test_remind_me(world):
     assert len(posts(world)) == 1                       # only the answer so far
     await time_passes(world)
     sent = posts(world)[0]
-    assert sent["content"] == f"<@{OWNER}> drink water" and sent["allowed_mentions"]["users"] == [OWNER]
+    assert said_in(sent) == f"## ⏰ Reminder\n<@{OWNER}> drink water" and sent["allowed_mentions"]["users"] == [OWNER]
     await time_passes(world)
     assert not posts(world)
 
@@ -185,7 +185,7 @@ async def test_poll(world):
 
 
 def giveaway_id(world):
-    card = next(m for m in world.stored.values() if m["embeds"])
+    card = next(m for m in world.stored.values() if m["components"])
     card["reactions"] = [{"emoji": {"id": None, "name": "🎉"}, "count": 9, "me": True, "me_burst": False,
                           "burst_colors": [], "count_details": {"burst": 0, "normal": 9}}]
     return card
@@ -198,10 +198,10 @@ async def test_giveaway_and_reroll(world):
     world.entrants = [BOT, OWNER, BOB]                      # Yahoo and the host can't win
     await time_passes(world)
     result = posts(world)[0]
-    assert f"<@{BOB}> won **Nitro**" in result["content"] and result["allowed_mentions"]["users"] == [BOB]
+    assert f"<@{BOB}> won **Nitro**" in said_in(result) and result["allowed_mentions"]["users"] == [BOB]
     edited = next(b for m, p, b, _ in world.requests if m == "PATCH")
-    assert f"<@{BOB}>" in edited["embeds"][0]["description"]
-    card["embeds"] = edited["embeds"]
+    assert f"<@{BOB}>" in said_in(edited)
+    card["components"] = edited["components"]
     assert "nobody else" in await do(world, "reroll_giveaway", message="replied", reply_to=card)
     world.entrants = [BOT, OWNER, BOB, BOBBY]
     assert "bobby" in await do(world, "reroll_giveaway", message="replied", reply_to=card)
@@ -219,13 +219,13 @@ async def test_end_giveaway_early_and_cancel(world):
     world.stored.clear()
     await do(world, "start_giveaway", prize="Hat", minutes=60)
     await do(world, "cancel_scheduled", number=1)
-    assert "cancelled" in next(b for m, p, b, _ in world.requests if m == "PATCH")["embeds"][0]["description"]
+    assert "cancelled" in said_in(next(b for m, p, b, _ in world.requests if m == "PATCH"))
 
 
 async def test_nobody_joined_or_card_deleted(world):
     await do(world, "start_giveaway", prize="Nitro", minutes=60)
     await time_passes(world)
-    assert "nobody joined" in posts(world)[0]["content"] and "hosts can't win" in posts(world)[0]["content"]
+    assert "nobody joined" in said_in(posts(world)[0]) and "hosts can't win" in said_in(posts(world)[0])
     world.store.set(GUILD, "log_channel", NEWS)
     await do(world, "start_giveaway", prize="Nitro", minutes=60)
     world.stored.clear()

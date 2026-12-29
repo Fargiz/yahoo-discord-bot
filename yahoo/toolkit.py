@@ -11,6 +11,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,8 @@ import aiohttp
 import discord
 
 from . import config
+from .cards import box, button, small
+from .emojis import OURS
 
 log = logging.getLogger("yahoo.tools")
 
@@ -267,7 +270,8 @@ def card_texts(components) -> list[str]:
     """The text of the newer kind of card, which is built from parts instead of an embed."""
     found = []
     for part in components:
-        found += [part.content] if isinstance(part, discord.TextDisplay) else card_texts(getattr(part, "children", []))
+        found += ([OURS.sub("", part.content)] if isinstance(part, discord.TextDisplay)
+                  else card_texts(getattr(part, "children", [])))
     return found
 
 
@@ -303,10 +307,16 @@ def yes_or_no(said: str) -> bool | None:
     return None
 
 
-class ConfirmView(discord.ui.View):
-    def __init__(self, user_id: int):
+class ConfirmView(discord.ui.LayoutView):
+    CLOSED = {True: "Confirmed", False: "Left alone", None: "No answer in time, so I left it alone"}
+
+    def __init__(self, user_id: int, question: str):
         super().__init__(timeout=config.CONFIRM_SECONDS)
-        self.user_id = user_id
+        self.user_id, self.question = user_id, question
+        yes = button("Do it", "✅", discord.ButtonStyle.danger)
+        no = button("Nah", "❌")
+        yes.callback, no.callback = partial(self.finish, answer=True), partial(self.finish, answer=False)
+        self.add_item(self.box(buttons=[yes, no]))
         self.answer: bool | None = None
         self.pressed = False
         self.newest = True      # nobody has written anything since
@@ -314,8 +324,15 @@ class ConfirmView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id == self.user_id:
             return True
-        await interaction.response.send_message("not your call", ephemeral=True)
+        await interaction.response.send_message(view=small("not your call"), ephemeral=True)
         return False
+
+    def box(self, **parts):
+        return box("❓ Are you sure?", self.question, **parts)
+
+    def closed(self) -> discord.ui.LayoutView:
+        """The card without its buttons, once it's settled."""
+        return discord.ui.LayoutView(timeout=None).add_item(self.box(footer=self.CLOSED[self.answer]))
 
     def settle(self, answer: bool):
         self.answer = answer
@@ -324,15 +341,7 @@ class ConfirmView(discord.ui.View):
     async def finish(self, interaction, answer):
         self.pressed = True
         self.settle(answer)
-        await interaction.response.edit_message(view=None)
-
-    @discord.ui.button(label="Do it", style=discord.ButtonStyle.danger)
-    async def yes(self, interaction, _button):
-        await self.finish(interaction, True)
-
-    @discord.ui.button(label="Nah", style=discord.ButtonStyle.secondary)
-    async def no(self, interaction, _button):
-        await self.finish(interaction, False)
+        await interaction.response.edit_message(view=self.closed())
 
 
 # ── Context: one command from one person ─────────────────────────────────────
@@ -379,16 +388,16 @@ class Context:
         if self.by_hand:
             return
         self.touched = True     # never ask the same thing twice through another provider
-        view, spot = ConfirmView(self.author.id), (self.message.channel.id, self.author.id)
+        view, spot = ConfirmView(self.author.id, question[:1900]), (self.message.channel.id, self.author.id)
         self.client.questions[spot] = view
         try:
-            prompt = await self.message.reply(question[:1900], view=view)
+            prompt = await self.message.reply(view=view)
             await view.wait()
         finally:
             del self.client.questions[spot]
         if not view.pressed:
             try:
-                await prompt.edit(view=None)
+                await prompt.edit(view=view.closed())
             except TROUBLE:
                 pass                # someone deleted the question
         if view.answer:

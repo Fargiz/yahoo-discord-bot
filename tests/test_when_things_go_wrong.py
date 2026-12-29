@@ -13,13 +13,12 @@ import discord
 import pytest
 
 from conftest import (ADMIN, BOB, BOBBY, BOT, GENERAL, GUILD, MOD, NEWS, OWNER, R, http_error, message, now_id, rule,
-                      thread)
+                      said_in, thread)
 from test_extras import do, posts, time_passes
-from yahoo import ai, automod, bot, config, extras
+from yahoo import ai, automod, bot, cards, config, extras
 from yahoo import help as helping
 
 THREAD, CATEGORY = 3 * 10**17 + 21, 3 * 10**17 + 22
-CARD = {"title": "🎉 Nitro", "footer": {"text": "Giveaway"}, "type": "rich"}
 
 
 def due_yesterday(world):
@@ -36,10 +35,17 @@ def timers(world):
 
 def card(text, by=BOT):
     data = message(now_id(500), by, "")
-    data["embeds"] = [{**CARD, "description": text}]
+    data["components"] = [{"type": 17, "id": 1, "components": [
+        {"type": 10, "id": 2, "content": f"## 🎉 Nitro\n{text}"}, {"type": 10, "id": 3, "content": "-# Giveaway"}]}]
     data["reactions"] = [{"emoji": {"id": None, "name": "🎉"}, "count": 3, "me": True, "me_burst": False,
                           "count_details": {"burst": 0, "normal": 3}, "burst_colors": []}]
     return data
+
+
+def giveaway_text(world):
+    """What Yahoo changed the giveaway to, without the prize."""
+    shown = world.did("PATCH", "/messages/")[0][2]["components"][0]["components"]
+    return shown[0]["content"].split("\n", 1)[1]
 
 
 # Timed actions
@@ -110,7 +116,7 @@ async def test_a_reminder_in_a_thread_that_went_quiet(world):
     world.asleep[THREAD] = thread(THREAD, "plans", archived=True)
     assert "wake up" in await do(world, "list_scheduled")
     await time_passes(world)
-    assert posts(world, THREAD)[0]["content"] == f"<@{OWNER}> wake up"
+    assert said_in(posts(world, THREAD)[0]) == f"## ⏰ Reminder\n<@{OWNER}> wake up"
 
 
 async def test_slow_timers_still_show_signs_of_life(world, monkeypatch):
@@ -131,12 +137,12 @@ async def test_giveaway_winners_stay_the_same_when_the_announcement_fails(world)
     world.stored[args["message"]] = {**card("React with 🎉 to join."), "id": args["message"]}
     world.fail["POST /channels"] = http_error(503)
     await time_passes(world)
-    edited = world.did("PATCH", "/messages/")[0][2]["embeds"][0]["description"]
+    edited = giveaway_text(world)
     winner = extras.ids_in(edited)[0]
     world.fail.clear()
     world.stored[args["message"]] = {**card(edited), "id": args["message"]}
     await time_passes(world)
-    assert f"<@{winner}> won" in posts(world)[0]["content"] and not timers(world)
+    assert f"<@{winner}> won" in said_in(posts(world)[0]) and not timers(world)
 
 
 async def test_giveaway_that_could_not_start_leaves_nothing_behind(world):
@@ -160,9 +166,9 @@ async def test_reroll(world):
     world.entrants = [BOB, BOBBY]
     cancelled = card("This giveaway was cancelled.")
     assert "cancelled" in await do(world, "reroll_giveaway", message="replied", reply_to=cancelled)
-    ended = card(f"This giveaway has ended.\nWon by: <@{BOB}>")
+    ended = card(f"This giveaway has ended.\n**Won by** · <@{BOB}>")
     assert "bobby" in await do(world, "reroll_giveaway", message="replied", reply_to=ended)
-    ended["embeds"][0]["description"] = world.did("PATCH", "/messages/")[0][2]["embeds"][0]["description"]
+    ended = card(giveaway_text(world))
     assert "nobody else" in await do(world, "reroll_giveaway", message="replied", reply_to=ended)
 
 
@@ -217,7 +223,7 @@ async def test_a_warning_never_shortens_a_mute(world):
 async def test_help_works_when_the_ai_limit_is_reached(world, monkeypatch):
     monkeypatch.setattr(config, "SERVER_PER_DAY", 0)
     await world.says(BOB, "yahoo help")
-    assert world.requests[-1][2]["embeds"]
+    assert "chat with me" in said_in(world.requests[-1][2])
     await world.says(BOB, "yahoo hey")
     assert world.did("PUT", "/reactions/")
     world.store.set(GUILD, "always_on", [GENERAL])
@@ -402,7 +408,7 @@ async def test_the_ai_comes_back_while_the_alert_is_being_sent(world, monkeypatc
     sent, upkeep = [], world.bot.upkeep
 
     async def tell_owner(card):
-        sent.append(card["title"])
+        sent.append(said_in({"components": card.to_components()}))
         if len(sent) == 1:
             await upkeep.ai_worked()        # someone chats at that very moment
         return True
@@ -421,7 +427,7 @@ async def test_the_ai_comes_back_while_the_alert_is_being_sent(world, monkeypatc
 
 async def test_the_owner_cannot_be_reached(world):
     world.fail["/users/@me/channels"] = aiohttp.ClientConnectionError()
-    assert await world.bot.upkeep.tell_owner({"title": "x"}) is False
+    assert await world.bot.upkeep.tell_owner(cards.small("x")) is False
 
 
 def test_owner_id_that_is_not_a_number(monkeypatch):

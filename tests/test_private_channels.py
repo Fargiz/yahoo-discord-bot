@@ -3,7 +3,7 @@
 import discord
 import pytest
 
-from conftest import BOB, BOBBY, BOT, GENERAL, GUILD, MOD, MOD_PERMS, NEWS, OWNER, P, R, rule
+from conftest import BOB, BOBBY, BOT, GENERAL, GUILD, MOD, MOD_PERMS, NEWS, OWNER, P, R, rule, said_in
 from test_extras import do
 
 CATEGORY, SECOND = 3 * 10**17 + 12, 3 * 10**17 + 13
@@ -102,7 +102,7 @@ async def test_showing_it_to_everyone_is_asked_first(server):
     await do(server, "edit_channel", visible_to="staff")
     server.answer = False
     assert "you said no" in await server.says(OWNER, "yahoo show it", [("edit_channel", {"visible_to": "everyone"})])
-    question = server.did("POST", f"/channels/{GENERAL}/messages")[0][2]["content"]
+    question = said_in(server.did("POST", f"/channels/{GENERAL}/messages")[0][2])
     assert seen(server)[EVERYONE] is False and f"let everyone see <#{GENERAL}>" in question
     server.answer = True
     assert "public, everyone can see it" in await do(server, "edit_channel", visible_to="everyone")

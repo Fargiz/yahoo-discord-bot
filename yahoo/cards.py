@@ -1,18 +1,56 @@
-"""The cards the owner gets by DM. Plain dicts, so ops/watch.py can send them without the bot running."""
+"""Every card looks the same: one plain box without a colour, and the buttons inside. Also the cards about Yahoo itself."""
 
-from datetime import datetime, timezone
+import discord
+from discord import ui
 
 from . import config
+from .emojis import brand, emoji
 
-RED, AMBER, GREEN, PURPLE, GREY = 0xF0476B, 0xF5A524, 0x35C98B, 0x9B6CFF, 0x80848E
 NAME = config.BOT_NAME
+LIMIT = 4000        # Discord's cap on all the text in one message
 
 
-def card(color: int, title: str, text: str, *fields: tuple[str, str, bool]) -> dict:
-    return {"color": color, "title": title, "description": text,
-            "fields": [{"name": name, "value": value, "inline": inline} for name, value, inline in fields],
-            "footer": {"text": f"{NAME} status"}, "timestamp": datetime.now(timezone.utc).isoformat()}
+def button(label: str, icon: str, style=discord.ButtonStyle.secondary, **more) -> ui.Button:
+    return ui.Button(label=label, emoji=emoji(icon), style=style, **more)
 
+
+def box(title: str = "", text: str = "", *, fields=(), sections=(), footer: str = "", footer_id: int | None = None,
+        thumbnail: str = "", buttons=()) -> ui.Container:
+    """`fields` are (name, value) pairs with a line each. `sections` are (heading, text) pairs with a divider above."""
+    head = "\n".join(part for part in (f"## {title}" if title else "", text) if part)
+    if fields:
+        head += "\n" * bool(head) + "\n".join(f"**{name}** · {value}" for name, value in fields)
+    blocks = [brand(b) for b in (head, *(f"**{heading}**\n{words}" if heading else words for heading, words in sections))]
+    footer = brand(f"-# {footer}") if footer else ""
+    over = sum(map(len, blocks)) + len(footer) - LIMIT
+    if over > 0:        # shorten the longest part after a whole line, so no emoji or link is cut in half
+        longest = max(range(len(blocks)), key=lambda n: len(blocks[n]))
+        cut = blocks[longest][:-over - 2]
+        blocks[longest] = (cut.rsplit("\n", 1)[0] if "\n" in cut else cut) + "\n…"
+    made = ui.Container()
+    for n, block in enumerate(blocks):
+        if n:
+            made.add_item(ui.Separator())
+        shown = ui.TextDisplay(block)
+        made.add_item(ui.Section(shown, accessory=ui.Thumbnail(thumbnail)) if thumbnail and not n else shown)
+    if footer:
+        made.add_item(ui.TextDisplay(footer, id=footer_id))
+    if buttons:
+        made.add_item(ui.Separator())
+        made.add_item(ui.ActionRow(*buttons))
+    return made
+
+
+def card(*args, **parts) -> ui.LayoutView:
+    return ui.LayoutView(timeout=None).add_item(box(*args, **parts))
+
+
+def small(text: str) -> ui.LayoutView:
+    """A short note, such as an error only one person sees."""
+    return card(text=text)
+
+
+# ── About Yahoo itself, for the owner's DMs ──────────────────────────────────
 
 def lasted(seconds: float) -> str:
     minutes = max(1, int(seconds // 60))
@@ -21,33 +59,32 @@ def lasted(seconds: float) -> str:
     return " ".join(parts[:2])
 
 
-def offline(last_seen: float) -> dict:
-    return card(RED, f"🔴 {NAME} is offline", "It stopped responding, so it can't chat or take commands.",
-                ("Last seen", f"<t:{int(last_seen)}:R>", False),
-                ("See what happened", "```\njournalctl -u yahoo -n 50\n```", False),
-                ("Start it again", "```\nsystemctl restart yahoo\n```", False))
+def offline(last_seen: float) -> ui.LayoutView:
+    return card(f"🔴 {NAME} is offline", "It stopped responding, so it can't chat or take commands.",
+                fields=[("Last seen", f"<t:{int(last_seen)}:R>")],
+                sections=[("See what happened", "```\njournalctl -u yahoo -n 50\n```"),
+                          ("Start it again", "```\nsystemctl restart yahoo\n```")])
 
 
-def online(seconds: float | None) -> dict:
-    return card(GREEN, f"🟢 {NAME} is back online", "Everything's running again. Nothing for you to do.",
-                *([("Was offline for", lasted(seconds), False)] if seconds else []))
+def online(seconds: float | None) -> ui.LayoutView:
+    return card(f"🟢 {NAME} is back online", "Everything's running again. Nothing for you to do.",
+                fields=[("Was offline for", lasted(seconds))] if seconds else [])
 
 
-def ai_down(names: list[str]) -> dict:
-    return card(AMBER, f"🟠 {NAME}'s AI isn't answering",
+def ai_down(names: list[str]) -> ui.LayoutView:
+    return card(f"🟠 {NAME}'s AI isn't answering",
                 f"{NAME} is online, but it can't chat or take commands until an AI works again.",
-                ("Tried", "\n".join(f"• {n}" for n in names), False),
-                ("Usual reasons", "A used-up free limit, or an outage. It often fixes itself, and I'll tell you when it does.",
-                 False))
+                fields=[("Tried", ", ".join(names))],
+                footer="Usually a used-up free limit or an outage. It often fixes itself, and I'll tell you when it does.")
 
 
-def ai_back(seconds: float) -> dict:
-    return card(GREEN, f"🟢 {NAME}'s AI is working again", "Chat and commands are back.",
-                ("Was down for", lasted(seconds), False))
+def ai_back(seconds: float) -> ui.LayoutView:
+    return card(f"🟢 {NAME}'s AI is working again", "Chat and commands are back.",
+                fields=[("Was down for", lasted(seconds))])
 
 
-def raid(server: str, joins: int, new: int) -> dict:
-    return card(RED, "🚨 This looks like a raid", f"A lot of people are joining **{server}** at once.",
-                ("Joined in the last minute", str(joins), True),
-                (f"Accounts under {config.NEW_ACCOUNT_DAYS} days old", str(new), True),
-                ("Stop it", f"Say this in that server:\n```\n{NAME.lower()} pause invites for an hour\n```", False))
+def raid(server: str, joins: int, new: int) -> ui.LayoutView:
+    return card("🚨 This looks like a raid", f"A lot of people are joining **{server}** at once.",
+                fields=[("Joined in the last minute", joins),
+                        (f"Accounts under {config.NEW_ACCOUNT_DAYS} days old", new)],
+                sections=[("Stop it", f"Say this in that server:\n```\n{NAME.lower()} pause invites for an hour\n```")])

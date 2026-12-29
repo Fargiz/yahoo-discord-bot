@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import BOB, BOBBY, OWNER
+from conftest import BOB, BOBBY, OWNER, said_in
 from yahoo import cards, config, upkeep
 from yahoo.ai import AllProvidersFailed
 
@@ -25,8 +25,12 @@ def down(world, monkeypatch):
     return state
 
 
+def text_of(view):
+    return said_in({"components": view.to_components()})
+
+
 def dms(world):
-    return [b["embeds"][0]["title"] for m, p, b, _ in world.requests if m == "POST" and p == "/channels/900000000000000000/messages"]
+    return [said_in(b) for m, p, b, _ in world.requests if m == "POST" and p == "/channels/900000000000000000/messages"]
 
 
 async def test_server_limit_skips_mods(world, monkeypatch):
@@ -95,14 +99,14 @@ async def test_heartbeat_only_while_connected(world, tmp_path, monkeypatch):
     assert (tmp_path / "heartbeat").exists()
 
 
-def test_watch_tells_once_when_down_and_back(tmp_path, monkeypatch):
+async def test_watch_tells_once_when_down_and_back(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("watch", Path(__file__).parent.parent / "ops" / "watch.py")
     watch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(watch)
     sent, beat = [], tmp_path / "heartbeat"
     monkeypatch.setattr(watch, "DATA", tmp_path)
     monkeypatch.setattr(watch, "TOLD", tmp_path / "down_alert")
-    monkeypatch.setattr(watch, "tell_owner", sent.append)
+    monkeypatch.setattr(watch, "tell_owner", lambda kind, *details: sent.append(getattr(cards, kind)(*details)))
     now = time.time()
     assert watch.check(now) == "never started"
     beat.touch()
@@ -111,13 +115,13 @@ def test_watch_tells_once_when_down_and_back(tmp_path, monkeypatch):
     os.utime(beat, (now - 400, now - 400))
     watch.check(now)
     watch.check(now)
-    assert len(sent) == 1 and "is offline" in sent[0]["title"]
-    assert sent[0]["fields"][0]["value"] == f"<t:{int(now - 400)}:R>"
+    assert len(sent) == 1 and "is offline" in text_of(sent[0])
+    assert f"**Last seen** · <t:{int(now - 400)}:R>" in text_of(sent[0])
     os.utime(beat, (now, now))
     watch.check(now)
     watch.check(now)
-    assert len(sent) == 2 and "back online" in sent[1]["title"]
-    assert sent[1]["fields"][0]["value"] == "6 minutes"
+    assert len(sent) == 2 and "back online" in text_of(sent[1])
+    assert "**Was offline for** · 6 minutes" in text_of(sent[1])
 
 
 def test_how_long_it_lasted():

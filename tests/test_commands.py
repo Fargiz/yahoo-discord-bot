@@ -5,7 +5,7 @@ import discord
 import pytest
 
 from conftest import (BOB, BOBBY, BOT, GENERAL, GUILD, MOD, NEWS, OUTSIDER, OWNER, R,
-                      message, now_id)
+                      message, now_id, parts_of, said_in)
 from test_extras import do
 from yahoo import config
 from yahoo.actions import reordered
@@ -80,7 +80,7 @@ async def test_ban_needs_confirmation(world):
 async def test_only_the_asker_can_press_the_button():
     class Response:
         async def send_message(self, *a, **k): ...
-    view = ConfirmView(OWNER)
+    view = ConfirmView(OWNER, "ban bob?")
     make = lambda uid: type("I", (), {"user": type("U", (), {"id": uid}), "response": Response()})()  # noqa: E731
     assert await view.interaction_check(make(OWNER)) is True
     assert await view.interaction_check(make(BOB)) is False
@@ -98,7 +98,8 @@ async def ban_bob(world, *then):
         await world.hears(who, said, *reply_to)
     out = await job
     assert not world.bot.questions
-    assert world.did("PATCH", f"/channels/{GENERAL}/messages/")[0][2]["components"] == []     # no more buttons
+    closed = world.did("PATCH", f"/channels/{GENERAL}/messages/")[0][2]
+    assert "ban **bob**" in said_in(closed) and not [p for p in parts_of(closed["components"]) if p["type"] == 2]
     assert bool(world.did("PUT", "/bans/")) == ("✓ banned bob" in out)
     return out
 

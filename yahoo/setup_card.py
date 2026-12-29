@@ -12,7 +12,8 @@ from discord import ui
 from . import config
 from .actions import risky, settings
 from .automod import RULES
-from .cards import PURPLE
+from .cards import button, small
+from .emojis import brand
 from .help import plain
 from .toolkit import TOOLS, is_mod, pressed, to_them
 
@@ -121,7 +122,7 @@ class SetupItem(ui.DynamicItem[ui.Item], template=r"setup:(?P<what>[a-z]+):(?P<b
         if interaction.user.id == self.by and is_mod(interaction.client.store, interaction.user):
             return True
         await interaction.response.send_message(
-            f"not your call. staff can say `{config.TRIGGER_WORD} setup` to open their own", ephemeral=True)
+            view=small(f"not your call. staff can say `{config.TRIGGER_WORD} setup` to open their own"), ephemeral=True)
         return False
 
     async def callback(self, interaction):
@@ -135,7 +136,7 @@ class SetupItem(ui.DynamicItem[ui.Item], template=r"setup:(?P<what>[a-z]+):(?P<b
             await interaction.edit_original_response(
                 view=card(guild, store, interaction.user, closed=self.what == "done"))
         if problems:
-            await interaction.followup.send("\n".join(dict.fromkeys(problems)), ephemeral=True)
+            await interaction.followup.send(view=small("\n".join(dict.fromkeys(problems))), ephemeral=True)
 
 
 def item(kind, what: str, by: int, **looks) -> SetupItem:
@@ -181,15 +182,15 @@ def changes(what: str, picked: list[str], guild, store) -> list[tuple[str, dict]
 
 def card(guild: discord.Guild, store, by: discord.Member, closed: bool = False) -> ui.LayoutView:
     now = settings(guild, store, lambda thing: thing.mention)
-    box = ui.Container(accent_colour=PURPLE)
+    box = ui.Container()
 
     def write(said: str):
-        box.add_item(ui.TextDisplay(said))
+        box.add_item(ui.TextDisplay(brand(said)))
 
     write(f"## ⚙️ {config.BOT_NAME} setup" + ("" if closed else "\nPick from the menus. Every change is saved right away."))
     for what, (heading, setting, tool, about) in PARTS.items():
         if closed or (TOOLS[tool].owner_only and by.id != config.OWNER_ID):
-            write(f"**{heading}:** {now[setting]}")
+            write(f"**{heading}** · {now[setting]}")
         else:
             if what == "log" and now[setting] == "none":
                 about += f" No channel for it yet? Say `{config.TRIGGER_WORD} make a private channel called mod-log`."
@@ -200,12 +201,13 @@ def card(guild: discord.Guild, store, by: discord.Member, closed: bool = False) 
     write("\n".join(["**🚧 In my way**", *(f"- {line}" for line in in_the_way)]) if in_the_way
           else "**✅ Nothing's in my way**")
     in_menus = {setting for _, setting, _, _ in PARTS.values()}
-    rest = [f"-# {name}: {value}" for name, value in now.items() if name not in in_menus]
+    rest = [f"-# {name} · {value}" for name, value in now.items() if name not in in_menus]
     write("\n".join(["**💬 For these, just tell me**", *rest]))
     if closed:
         write(f"-# Say `{config.TRIGGER_WORD} setup` to change something")
     else:
+        box.add_item(ui.Separator())
         box.add_item(ui.ActionRow(
-            item(ui.Button, "check", by.id, label="Check again", style=discord.ButtonStyle.secondary),
-            item(ui.Button, "done", by.id, label="Done", style=discord.ButtonStyle.success)))
+            item(button, "check", by.id, label="Check again", icon="🔄"),
+            item(button, "done", by.id, label="Done", icon="✅", style=discord.ButtonStyle.success)))
     return ui.LayoutView(timeout=None).add_item(box)

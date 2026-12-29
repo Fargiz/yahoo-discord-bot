@@ -210,7 +210,7 @@ class AutoMod:
         channel = guild.get_channel(self.bot.store.get(guild.id, "log_channel") or 0)
         if channel:
             try:
-                await channel.send(embed=discord.Embed.from_dict(card))
+                await channel.send(view=card)
             except TROUBLE as e:
                 log.warning("couldn't post the raid alert: %r", e)
         await self.bot.upkeep.tell_owner(card)

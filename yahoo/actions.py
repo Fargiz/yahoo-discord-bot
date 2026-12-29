@@ -9,7 +9,7 @@ import json
 
 import discord
 
-from . import config
+from . import cards, config
 from .automod import RULES
 from .toolkit import (TROUBLE, VOICE, Context, ToolError, check_writable, choice, counted, flag, id_in, number, safe,
                       text, tool, zone_of)
@@ -212,7 +212,7 @@ async def warn_member(ctx: Context, member, reason):
     ctx.check_can_act_on(m)
     total = ctx.store.warn(ctx.guild.id, m.id, ctx.author.id, reason)
     try:
-        await m.send(f"⚠️ You got a warning in **{safe(ctx.guild.name)}**: {reason}"[:2000])
+        await m.send(view=cards.card("⚠️ You got a warning", fields=[("Server", safe(ctx.guild.name)), ("Reason", reason)]))
         note = ""
     except discord.Forbidden:
         note = ", but their DMs are closed"

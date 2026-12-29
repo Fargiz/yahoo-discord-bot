@@ -8,9 +8,9 @@ from collections import defaultdict, deque
 import discord
 from discord import ui
 
-from . import config
+from . import cards, config
 from .actions import minutes_text
-from .cards import GREEN, GREY, RED
+from .emojis import brand
 from .setup_card import is_public
 from .toolkit import NAME, TROUBLE, is_mod, pressed, safe, to_them, words_in
 
@@ -40,13 +40,13 @@ class ReportButton(ui.DynamicItem[ui.Button], template=(
         r"report:(?P<what>delete|mute|ignore):(?P<channel>\d+):(?P<message>\d+):(?P<author>\d+)")):
     """All it needs is in its ID, so it still works after a restart."""
 
-    LOOKS = {"delete": ("Delete it", discord.ButtonStyle.danger),
-             "mute": (f"Mute for {minutes_text(config.REPORT_MUTE_MINUTES)}", discord.ButtonStyle.primary),
-             "ignore": ("Ignore", discord.ButtonStyle.secondary)}
+    LOOKS = {"delete": ("Delete it", "🗑️", discord.ButtonStyle.danger),
+             "mute": (f"Mute for {minutes_text(config.REPORT_MUTE_MINUTES)}", "🔇", discord.ButtonStyle.primary),
+             "ignore": ("Ignore", "🙈", discord.ButtonStyle.secondary)}
 
     def __init__(self, what: str, channel: int, message: int, author: int):
-        label, style = self.LOOKS[what]
-        super().__init__(ui.Button(label=label, style=style, custom_id=f"report:{what}:{channel}:{message}:{author}"))
+        label, icon, style = self.LOOKS[what]
+        super().__init__(cards.button(label, icon, style, custom_id=f"report:{what}:{channel}:{message}:{author}"))
         self.what, self.channel_id, self.message_id, self.author_id = what, channel, message, author
 
     @classmethod
@@ -74,12 +74,11 @@ class ReportButton(ui.DynamicItem[ui.Button], template=(
                 result = await pressed(interaction).call("mute_member", {
                     "member": str(self.author_id), "minutes": config.REPORT_MUTE_MINUTES, "reason": "a reported message"})
             if result.startswith("ERROR"):
-                await interaction.followup.send(to_them(result), ephemeral=True)
+                await interaction.followup.send(view=cards.small(to_them(result)), ephemeral=True)
                 return
-            box, status = view.children[0], view.find_item(STATUS)
-            earlier = f"{status.content}\n" if status.content.startswith("✓") else ""
-            status.content = f"{earlier}✓ **{safe(who.name)}** {result}"
-            box.accent_colour = GREY if self.what == "ignore" else GREEN
+            status = view.find_item(STATUS)
+            earlier = "" if status.content.startswith("-#") else f"{status.content}\n"
+            status.content = earlier + brand(f"✅ **{safe(who.name)}** {result}")
             for what, button in buttons.items():
                 button.disabled = button.disabled or what in (self.what, "ignore") or self.what == "ignore"
             view.stop()     # ReportButton answers the presses, this copy doesn't have to
@@ -93,16 +92,13 @@ def card(bad: discord.Message, reporter: discord.Member, why: str, public: bool)
     if len(said) > QUOTED_LINES:
         said[QUOTED_LINES:] = ["..."]
     by = "Someone reported it" if public else f"Reported by {reporter.mention} ({safe(reporter.name)})"
-    lines = [f"### 🚩 Reported message\n{author.mention} ({safe(author.name)}) in {bad.channel.mention}, "
-             f"<t:{int(bad.created_at.timestamp())}:R>:",
-             "\n".join(f"> {line}" for line in said),
-             f"{by}: {safe(why)}" if why else by]
+    text = "\n".join([f"{author.mention} ({safe(author.name)}) in {bad.channel.mention}, "
+                      f"<t:{int(bad.created_at.timestamp())}:R>:",
+                      *(f"> {line}" for line in said), f"{by}: {safe(why)}" if why else by])
     buttons = [ReportButton(what, bad.channel.id, bad.id, author.id) for what in ReportButton.LOOKS
                if what != "mute" or isinstance(author, discord.Member) and not author.bot]
-    buttons.append(ui.Button(label="Go to it", url=bad.jump_url))
-    box = ui.Container(*map(ui.TextDisplay, lines), ui.TextDisplay("-# Nobody has dealt with it yet", id=STATUS),
-                       ui.ActionRow(*buttons), accent_colour=RED)
-    return ui.LayoutView(timeout=None).add_item(box)
+    buttons.append(cards.button("Go to it", "🔗", url=bad.jump_url))
+    return cards.card("🚩 Reported message", text, footer="Nobody has dealt with it yet", footer_id=STATUS, buttons=buttons)
 
 
 class Reports:

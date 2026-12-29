@@ -10,10 +10,10 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from . import config
+from . import cards, config
 from .actions import ROLE, check_runs_server, check_stays, minutes_text, risky, with_ping
-from .cards import PURPLE
-from .toolkit import TROUBLE, Context, ToolError, choice, counted, flag, number, safe, text, tool, words_in, zone_of
+from .toolkit import (TROUBLE, Context, ToolError, card_texts, choice, flag, number, safe, text, tool, words_in,
+                      zone_of)
 
 log = logging.getLogger("yahoo.extras")
 
@@ -235,7 +235,11 @@ async def post_scheduled(ctx: Context, channel, message, who, repeat, by, due, n
     elif who != "nobody":
         ping, allowed = f"<@{who}>", discord.AllowedMentions(everyone=False, roles=False,
                                                               users=[discord.Object(int(who))])
-    await channel.send(with_ping(ping, message)[:2000], allowed_mentions=allowed)
+    said = with_ping(ping, message)[:2000]
+    if who in ("nobody", "everyone"):
+        await channel.send(said, allowed_mentions=allowed)
+    else:
+        await channel.send(view=cards.card("⏰ Reminder", said), allowed_mentions=allowed)
     return f"posted scheduled #{number}"
 
 
@@ -269,7 +273,7 @@ async def cancel_scheduled(ctx: Context, number):
         try:
             channel = await awake(await ctx.channel(t["args"]["channel"]))
             card = await channel.fetch_message(int(t["args"]["message"]))
-            await card.edit(embed=giveaway_card(t["args"]["prize"], "This giveaway was cancelled."))
+            await card.edit(view=giveaway_card(t["args"]["prize"], "This giveaway was cancelled."))
         except (ToolError, *TROUBLE):
             pass                # the card is gone, and so is the giveaway
     return f"cancelled #{number}, {safe(about(t['args']))}"
@@ -297,8 +301,17 @@ async def create_poll(ctx: Context, channel, question, options, hours=24, severa
     return f"started a poll in {channel.mention} for {minutes_text(hours * 60)}"
 
 
-def giveaway_card(prize: str, line: str) -> discord.Embed:
-    return discord.Embed(title=f"{PARTY} {prize}"[:256], description=line, color=PURPLE).set_footer(text="Giveaway")
+def giveaway_card(prize: str, text: str) -> discord.ui.LayoutView:
+    return cards.card(f"{PARTY} {' '.join(prize.split())}", text, footer="Giveaway")
+
+
+def giveaway_on(card: discord.Message) -> tuple[str, str] | None:
+    """The prize and the text of a giveaway card. None if it's something else."""
+    texts = card_texts(getattr(card, "components", []))      # missing when Discord didn't send any
+    if len(texts) != 2 or texts[1] != "-# Giveaway":
+        return None
+    title, _, text = texts[0].partition("\n")
+    return title.removeprefix("## ").removeprefix(PARTY).strip(), text
 
 
 async def awake(channel):
@@ -312,7 +325,7 @@ async def awake(channel):
       {"prize": text("What they can win"), "minutes": MINUTES, "when": WHEN,
        "winners": number("How many winners, 1 to 20. Default 1.")},
       required=["prize"], in_channel=True,
-      perms=["view_channel", "send_messages", "embed_links", "add_reactions", "read_message_history"])
+      perms=["view_channel", "send_messages", "add_reactions", "read_message_history"])
 async def start_giveaway(ctx: Context, channel, prize, minutes=None, when=None, winners=1):
     if not 1 <= winners <= 20:
         raise ToolError("1 to 20 winners")
@@ -321,9 +334,9 @@ async def start_giveaway(ctx: Context, channel, prize, minutes=None, when=None, 
         "prize": prize[:200], "channel": str(channel.id), "message": "0", "winners": winners, "by": str(ctx.author.id)})
     card = None
     try:
-        card = await channel.send(embed=giveaway_card(
-            prize[:200], f"React with {PARTY} to join. {counted(winners, 'winner')}.\nEnds <t:{due}:R>\n"
-                         f"Hosted by {ctx.author.mention}"))
+        card = await channel.send(view=giveaway_card(
+            prize[:200], f"React with {PARTY} to join.\n**Winners** · {winners}\n**Ends** · <t:{due}:R>\n"
+                         f"**Hosted by** · {ctx.author.mention}"))
         await card.add_reaction(PARTY)
     except Exception:       # half a giveaway is no giveaway
         ctx.store.set_timer(ctx.guild.id, f"later:{n}", None)
@@ -353,8 +366,9 @@ async def draw(ctx: Context, card: discord.Message, count: int, skip: set[int]) 
 
 async def announce(card: discord.Message, prize: str, won: list[discord.Member], lead: str):
     names = ", ".join(m.mention for m in won)
-    await card.reply(f"{PARTY} {lead}{names} won **{safe(prize)}**!"[:2000] if won else
-                     f"nobody joined the giveaway for **{safe(prize)}**, so there's no winner. (hosts can't win their own)",
+    said = (f"{PARTY} {lead}{names} won **{safe(prize)}**!"[:2000] if won else
+                     f"nobody joined the giveaway for **{safe(prize)}**, so there's no winner. (hosts can't win their own)")
+    await card.reply(view=cards.small(said),
                      allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=won,
                                                               replied_user=False))
 
@@ -367,13 +381,13 @@ async def finish_giveaway(ctx: Context, channel, prize, message, winners, by, nu
         card = await (await awake(channel)).fetch_message(int(message))
     except discord.NotFound:
         raise ToolError(f"the giveaway for {prize} was deleted, so nobody won")
-    result = card.embeds[0].description or "" if card.embeds else ""
+    result = (giveaway_on(card) or ("", ""))[1]
     if result.startswith(ENDED):        # it stopped halfway last time, and the winners must stay the same
         won = [m for m in map(ctx.guild.get_member, ids_in(result)) if m]
     else:
         won = await draw(ctx, card, winners, {int(by)})
         names = ", ".join(m.mention for m in won) or "nobody joined"
-        await card.edit(embed=giveaway_card(prize, f"{ENDED}\nWon by: {names}"))
+        await card.edit(view=giveaway_card(prize, f"{ENDED}\n**Won by** · {names}"))
     await announce(card, prize, won, "")
     return f"ended the giveaway for {safe(prize)}, won by {', '.join(safe(m.name) for m in won) or 'nobody'}"
 
@@ -399,24 +413,23 @@ async def end_giveaway(ctx: Context, number):
 async def reroll_giveaway(ctx: Context, channel, message):
     card = await ctx.find_message(message, channel)
     earlier = {ctx.author.id}
-    if card.author.id == ctx.client.user.id and not card.embeds and card.reference:
+    if card.author.id == ctx.client.user.id and card.reference and not giveaway_on(card):
         earlier |= {m.id for m in card.mentions}
         card = await channel.fetch_message(card.reference.message_id)
-    embed = card.embeds[0] if card.embeds else None
-    if card.author.id != ctx.client.user.id or not embed or embed.footer.text != "Giveaway":
+    giveaway = giveaway_on(card)
+    if card.author.id != ctx.client.user.id or not giveaway:
         raise ToolError("that's not one of my giveaways. They can reply to it")
     if any(t["args"].get("message") == str(card.id) for t in ctx.store.scheduled(ctx.guild.id)):
         raise ToolError("that giveaway is still running")
-    result = embed.description or ""
+    prize, result = giveaway
     if not result.startswith(ENDED):
         raise ToolError("that giveaway was cancelled")
     won = await draw(ctx, card, 1, earlier | set(ids_in(result)))
     if not won:
         raise ToolError("nobody else joined that one")
-    prize = embed.title.removeprefix(PARTY).strip()
     await awake(channel)
     # On the card too, so nobody can win it twice.
-    await card.edit(embed=giveaway_card(prize, f"{result}\nNew winner: {won[0].mention}"[:4000]))
+    await card.edit(view=giveaway_card(prize, f"{result}\n**New winner** · {won[0].mention}"))
     await announce(card, prize, won, "new winner: ")
     return f"picked {safe(won[0].name)} as the new winner of {safe(prize)}"
 

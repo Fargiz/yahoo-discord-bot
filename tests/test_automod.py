@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import discord
 import pytest
 
-from conftest import BOB, BOBBY, GENERAL, GUILD, MOD, OWNER, R, message, now_id
+from conftest import BOB, BOBBY, GENERAL, GUILD, MOD, OWNER, R, message, now_id, said_in
 from yahoo import config
 from yahoo.automod import scam
 
@@ -149,9 +149,9 @@ async def test_raid_alert_once(on):
     assert not on.requests
     for _ in range(4):
         await on.bot.on_member_join(join(1))
-    cards = [(p, b["embeds"][0]) for m, p, b, _ in on.requests if m == "POST" and "/messages" in p]
-    assert len(cards) == 2 and all("raid" in c["title"] for _, c in cards)
-    assert "yahoo pause invites" in cards[0][1]["fields"][2]["value"]
+    cards = [said_in(b) for m, p, b, _ in on.requests if m == "POST" and "/messages" in p]
+    assert len(cards) == 2 and all("looks like a raid" in c for c in cards)
+    assert "yahoo pause invites" in cards[0]
 
 
 async def test_warning_steps(on):
